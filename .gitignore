@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+server.js
+coverage/
+data/dish-images/
+data/fair-usage-quotas.json
+data/auth-users.json
+.DS_Store
+*.log
+.env*
+!.env.example
+*.tar.gz
+*.zip

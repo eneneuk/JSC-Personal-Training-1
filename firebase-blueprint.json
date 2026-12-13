@@ -1,0 +1,1868 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trainer administrator role assignment document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Administrator role identifier.",
+          "enum": ["trainer_admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of role creation."
+        }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "MemberProfile": {
+      "title": "MemberProfile",
+      "description": "Public community profile for Collett Personal Training members including achievement counts and opt-in social media integration consent.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the member.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public community display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "goal": {
+          "type": "string",
+          "description": "Primary training track focus.",
+          "enum": [
+            "Strength Training",
+            "Weight Loss & Nutrition",
+            "Duo Sessions",
+            "Running Club"
+          ]
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short training introduction for finding accountability partners.",
+          "minLength": 0,
+          "maxLength": 280
+        },
+        "sessionsCompleted": {
+          "type": "integer",
+          "description": "Total completed community sessions."
+        },
+        "challengesCompleted": {
+          "type": "integer",
+          "description": "Total completed club challenges."
+        },
+        "personalBestsCount": {
+          "type": "integer",
+          "description": "Total logged personal best milestones."
+        },
+        "latestPbSummary": {
+          "type": "string",
+          "description": "Most recent Personal Best highlight displayed on member profile.",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "socialConsentGranted": {
+          "type": "boolean",
+          "description": "Whether the member has granted permission to integrate their social media workout and meal highlights."
+        },
+        "socialPlatform": {
+          "type": "string",
+          "description": "Connected social media platform.",
+          "enum": ["none", "Instagram", "Strava", "TikTok", "X"]
+        },
+        "socialHandle": {
+          "type": "string",
+          "description": "Public social media handle opted-in by the member.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "teamName": {
+          "type": "string",
+          "description": "Community training squad / team affiliation.",
+          "enum": [
+            "Iron Barbell Squad",
+            "Riverside Tempo Crew",
+            "Fat-Loss & Macro Titans",
+            "Duo Accountability Chargers"
+          ]
+        },
+        "specificGoalTarget": {
+          "type": "string",
+          "description": "Specific measurable client goal target (e.g., weight loss, lift PB, or 5K target).",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "targetDailyCalories": {
+          "type": "integer",
+          "description": "Daily target calorie intake in kcal."
+        },
+        "targetProteinGrams": {
+          "type": "integer",
+          "description": "Daily target protein intake in grams."
+        },
+        "targetCarbsGrams": {
+          "type": "integer",
+          "description": "Daily target carbohydrate intake in grams."
+        },
+        "targetFatGrams": {
+          "type": "integer",
+          "description": "Daily target fat intake in grams."
+        },
+        "currentWeightKg": {
+          "type": "integer",
+          "description": "Current bodyweight in kilograms."
+        },
+        "targetWeightKg": {
+          "type": "integer",
+          "description": "Target bodyweight in kilograms."
+        },
+        "shareBookingsWithCommunity": {
+          "type": "boolean",
+          "description": "Whether the member chooses to share their session bookings with other community members."
+        },
+        "allowDirectMessages": {
+          "type": "boolean",
+          "description": "Whether other members of the site are allowed to send direct messages to this member."
+        },
+        "shareMealsWithCommunity": {
+          "type": "boolean",
+          "description": "Whether the member shares their uploaded meal schedules and calorie/macro totals with their team."
+        },
+        "shareProgressWithCommunity": {
+          "type": "boolean",
+          "description": "Whether the member shares their fitness progress check-ins over time with their team."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Visibility scope for community member directory queries.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Profile creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Profile update server timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "goal",
+        "bio",
+        "sessionsCompleted",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrainingOffer": {
+      "title": "TrainingOffer",
+      "description": "Training package or session offer managed by the trainer admin.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Title of the training offer.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Training pillar category.",
+          "enum": ["strength", "nutrition_group", "duo", "running_club"]
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed coaching methodology and community benefits.",
+          "minLength": 5,
+          "maxLength": 600
+        },
+        "pricePence": {
+          "type": "integer",
+          "description": "Price per session or package in GBP pence."
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Duration of the session in minutes."
+        },
+        "maxParticipants": {
+          "type": "integer",
+          "description": "Maximum number of members per session."
+        },
+        "sessionFormat": {
+          "type": "string",
+          "description": "Format label for the training offer.",
+          "enum": [
+            "1-on-1",
+            "Duo (2 Mates)",
+            "Small Group (Up to 8)",
+            "Run Club (Up to 16)"
+          ]
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the offer is currently visible and bookable."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the trainer admin who created the offer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification server timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "category",
+        "description",
+        "pricePence",
+        "durationMinutes",
+        "maxParticipants",
+        "sessionFormat",
+        "active",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DiarySlot": {
+      "title": "DiarySlot",
+      "description": "Bookable diary availability slot created by the trainer admin.",
+      "type": "object",
+      "properties": {
+        "offerId": {
+          "type": "string",
+          "description": "Reference ID of the associated TrainingOffer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "offerTitle": {
+          "type": "string",
+          "description": "Denormalized title of the training offer.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Training pillar category.",
+          "enum": ["strength", "nutrition_group", "duo", "running_club"]
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "ISO date string YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "24-hour start time HH:MM.",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Session length in minutes."
+        },
+        "pricePence": {
+          "type": "integer",
+          "description": "Price per booking in GBP pence."
+        },
+        "maxCapacity": {
+          "type": "integer",
+          "description": "Maximum spots available in this diary slot."
+        },
+        "bookedCount": {
+          "type": "integer",
+          "description": "Current number of spots booked."
+        },
+        "location": {
+          "type": "string",
+          "description": "Studio zone or run club meeting point.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "description": "Current availability status of the diary slot.",
+          "enum": ["open", "full", "cancelled"]
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Trainer admin UID who published the diary slot.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update server timestamp."
+        }
+      },
+      "required": [
+        "offerId",
+        "offerTitle",
+        "category",
+        "dateIso",
+        "startTime",
+        "durationMinutes",
+        "pricePence",
+        "maxCapacity",
+        "bookedCount",
+        "location",
+        "status",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Client session booking (individual, duo with a mate, or group) with payment confirmation.",
+      "type": "object",
+      "properties": {
+        "slotId": {
+          "type": "string",
+          "description": "Reference ID of the booked DiarySlot.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "offerTitle": {
+          "type": "string",
+          "description": "Title of the booked session.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Session date YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "Session start time HH:MM.",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the primary booking member.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the booking member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bookingType": {
+          "type": "string",
+          "description": "Type of booking (individual, duo with mate, or group).",
+          "enum": ["individual", "duo", "group"]
+        },
+        "spotsBooked": {
+          "type": "integer",
+          "description": "Number of spots reserved by this booking (1 to 4)."
+        },
+        "partnerId": {
+          "type": "string",
+          "description": "Optional training mate UID or 'none'.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partnerName": {
+          "type": "string",
+          "description": "Training mate display name or 'Solo / Open Squad'.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "amountPaidPence": {
+          "type": "integer",
+          "description": "Total amount paid via secure checkout in GBP pence."
+        },
+        "paymentRef": {
+          "type": "string",
+          "description": "Payment gateway transaction reference.",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Booking lifecycle status.",
+          "enum": ["confirmed", "cancelled"]
+        },
+        "sharedWithCommunity": {
+          "type": "boolean",
+          "description": "Whether the member elected to share this booking publicly on the squad roster."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community roster visibility so members can see which mates are attending.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last status update server timestamp."
+        }
+      },
+      "required": [
+        "slotId",
+        "offerTitle",
+        "dateIso",
+        "startTime",
+        "userId",
+        "userName",
+        "bookingType",
+        "spotsBooked",
+        "partnerId",
+        "partnerName",
+        "amountPaidPence",
+        "paymentRef",
+        "status",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityMessage": {
+      "title": "CommunityMessage",
+      "description": "In-app community channel or direct 1-on-1 private message between training mates.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "UID of the sender.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of the sender.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "recipientId": {
+          "type": "string",
+          "description": "Target member UID for direct messages or 'all' for channel posts.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientName": {
+          "type": "string",
+          "description": "Recipient display name or channel label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "channel": {
+          "type": "string",
+          "description": "Communication channel.",
+          "enum": [
+            "general",
+            "running_club",
+            "duo_finder",
+            "nutrition",
+            "direct"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "linkedSlotId": {
+          "type": "string",
+          "description": "Optional linked DiarySlot ID for group booking invites or 'none'.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "linkedSlotLabel": {
+          "type": "string",
+          "description": "Human-readable summary of linked diary slot.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Message creation server timestamp."
+        }
+      },
+      "required": [
+        "senderId",
+        "senderName",
+        "recipientId",
+        "recipientName",
+        "channel",
+        "text",
+        "linkedSlotId",
+        "linkedSlotLabel",
+        "createdAt"
+      ]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "Community forum post for organizing informal meetups, training discussions, and meal prep tips.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "UID of the post author.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the author.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "description": "Forum topic or informal meetup category.",
+          "enum": [
+            "Informal Meetup",
+            "Training Discussion",
+            "Meal & Macro Prep",
+            "Race & Pacing Crew"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline of the forum post or meetup.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "description": "Detailed post content or meetup plan.",
+          "minLength": 2,
+          "maxLength": 1000
+        },
+        "meetupLocation": {
+          "type": "string",
+          "description": "Optional informal meetup location outside scheduled studio sessions.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "meetupDateIso": {
+          "type": "string",
+          "description": "Optional date/time label for the informal meetup or 'none'.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "rsvpCount": {
+          "type": "integer",
+          "description": "Number of members joining the informal meetup or endorsing the thread."
+        },
+        "replyCount": {
+          "type": "integer",
+          "description": "Total number of replies on this forum post."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility marker.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Post creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Post update server timestamp."
+        }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "category",
+        "title",
+        "body",
+        "meetupLocation",
+        "meetupDateIso",
+        "rsvpCount",
+        "replyCount",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ForumReply": {
+      "title": "ForumReply",
+      "description": "Member reply to a community forum post or informal meetup thread.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "description": "Parent ForumPost ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the replying member.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the replying member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "body": {
+          "type": "string",
+          "description": "Reply text content.",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility marker.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Reply creation server timestamp."
+        }
+      },
+      "required": [
+        "postId",
+        "authorId",
+        "authorName",
+        "body",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "AchievementBadge": {
+      "title": "AchievementBadge",
+      "description": "Earned client achievement badge for completing challenges, attending sessions, or hitting personal bests.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the member who earned the badge.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "badgeCode": {
+          "type": "string",
+          "description": "Canonical badge identifier.",
+          "enum": [
+            "first_session",
+            "five_club",
+            "ten_club",
+            "duo_partner",
+            "run_club_pacer",
+            "macro_streak",
+            "heavy_lifter_pb",
+            "meetup_host"
+          ]
+        },
+        "badgeTitle": {
+          "type": "string",
+          "description": "Human-readable badge title.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "description": "Badge milestone category.",
+          "enum": [
+            "session_milestone",
+            "challenge_completed",
+            "personal_best",
+            "duo_accountability"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "description": "Specific PB metric, challenge name, or attendance record.",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility marker.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Badge award server timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "badgeCode",
+        "badgeTitle",
+        "category",
+        "detail",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "SocialMediaHighlight": {
+      "title": "SocialMediaHighlight",
+      "description": "Trainer cross-network social media broadcast or opted-in member workout/meal social highlight.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "UID of the member or trainer admin.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the poster.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "sourcePlatform": {
+          "type": "string",
+          "description": "Connected social platform or multi-network broadcast.",
+          "enum": [
+            "Instagram",
+            "Strava",
+            "TikTok",
+            "X",
+            "In-App Workout Log",
+            "All Official Channels"
+          ]
+        },
+        "socialHandle": {
+          "type": "string",
+          "description": "Social handle associated with the post.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "highlightType": {
+          "type": "string",
+          "description": "Type of social highlight.",
+          "enum": [
+            "Workout Highlight",
+            "Recent Workout",
+            "Nutrition & Meal Prep",
+            "Personal Best",
+            "Trainer Broadcast"
+          ]
+        },
+        "caption": {
+          "type": "string",
+          "description": "Post caption or workout/meal breakdown.",
+          "minLength": 2,
+          "maxLength": 500
+        },
+        "workoutOrMealTag": {
+          "type": "string",
+          "description": "Key metric, macro breakdown, or lift summary.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "syndicatedNetworks": {
+          "type": "string",
+          "description": "List of networks where the post was published.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "userConsentVerified": {
+          "type": "boolean",
+          "description": "Confirms explicit member opt-in permission for social feed integration."
+        },
+        "likesCount": {
+          "type": "integer",
+          "description": "Community high-fives count."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility scope.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update server timestamp."
+        }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "sourcePlatform",
+        "socialHandle",
+        "highlightType",
+        "caption",
+        "workoutOrMealTag",
+        "syndicatedNetworks",
+        "userConsentVerified",
+        "likesCount",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FreeEventRsvp": {
+      "title": "FreeEventRsvp",
+      "description": "Client attendance declaration for free Collett Personal Training community events such as Saturday Irchester Park Run.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "description": "Identifier of the free community event.",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventTitle": {
+          "type": "string",
+          "description": "Title of the free event.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "saturdayDateIso": {
+          "type": "string",
+          "description": "Date of the Saturday parkrun or free event (YYYY-MM-DD).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the attending client.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the attending client.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "paceGroup": {
+          "type": "string",
+          "description": "Selected running or walking pace group.",
+          "enum": [
+            "Sub-22m Tempo Crew",
+            "25m-28m Social Pace",
+            "30m+ Run/Walk & Talk",
+            "First-Timer Welcome Squad"
+          ]
+        },
+        "bringingMateName": {
+          "type": "string",
+          "description": "Optional training mate or guest name joining the free event.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community roster visibility.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Attendance declaration server timestamp."
+        }
+      },
+      "required": [
+        "eventId",
+        "eventTitle",
+        "saturdayDateIso",
+        "userId",
+        "userName",
+        "paceGroup",
+        "bringingMateName",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "WorkoutLog": {
+      "title": "WorkoutLog",
+      "description": "Daily exercise set, rep, and weight log recorded by a member in their User Profile and surfaced as a Recent Workout card.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the member who logged the exercise.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Workout date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "exerciseName": {
+          "type": "string",
+          "description": "Common studio exercise logged.",
+          "enum": [
+            "Barbell Back Squat",
+            "Trap-Bar Deadlift",
+            "Barbell Bench Press",
+            "Overhead Barbell Press",
+            "Romanian Deadlift (RDL)",
+            "Kettlebell Front Rack Squat",
+            "Weighted Pull-Ups",
+            "Dumbbell Bulgarian Split Squat",
+            "Barbell Hip Thrust",
+            "5K Tempo Treadmill / Track Run"
+          ]
+        },
+        "sets": {
+          "type": "integer",
+          "description": "Number of working sets completed."
+        },
+        "reps": {
+          "type": "integer",
+          "description": "Number of repetitions per set."
+        },
+        "weightKg": {
+          "type": "integer",
+          "description": "Working weight in kilograms."
+        },
+        "totalVolumeKg": {
+          "type": "integer",
+          "description": "Total volume lifted in kilograms (sets * reps * weightKg)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "RPE, tempo, or mate spotter note.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "sharedToSocialFeed": {
+          "type": "boolean",
+          "description": "Whether this log is displayed as a Recent Workout card in the social feed."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility scope.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "dateIso",
+        "exerciseName",
+        "sets",
+        "reps",
+        "weightKg",
+        "totalVolumeKg",
+        "notes",
+        "sharedToSocialFeed",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "MealScheduleEntry": {
+      "title": "MealScheduleEntry",
+      "description": "Uploaded meal schedule entry with calculated calorific and macronutrient values accumulated over time.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the member who uploaded the meal schedule.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "teamName": {
+          "type": "string",
+          "description": "Member's team affiliation.",
+          "enum": [
+            "Iron Barbell Squad",
+            "Riverside Tempo Crew",
+            "Fat-Loss & Macro Titans",
+            "Duo Accountability Chargers"
+          ]
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Date of the meal schedule (YYYY-MM-DD).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "mealSlot": {
+          "type": "string",
+          "description": "Meal timing slot, snack, or full-day upload.",
+          "enum": [
+            "Breakfast",
+            "Mid-Morning Fuel",
+            "Lunch",
+            "Pre/Post-Workout",
+            "Dinner",
+            "Snack",
+            "Full Day Schedule Upload"
+          ]
+        },
+        "scheduleTitle": {
+          "type": "string",
+          "description": "Title of the meal or uploaded schedule.",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "itemsSummary": {
+          "type": "string",
+          "description": "Ingredients, portion weights, or uploaded meal schedule breakdown.",
+          "minLength": 2,
+          "maxLength": 500
+        },
+        "caloriesKcal": {
+          "type": "integer",
+          "description": "Calculated calorific value in kcal."
+        },
+        "proteinGrams": {
+          "type": "integer",
+          "description": "Calculated protein in grams."
+        },
+        "carbsGrams": {
+          "type": "integer",
+          "description": "Calculated carbohydrates in grams."
+        },
+        "fatGrams": {
+          "type": "integer",
+          "description": "Calculated dietary fat in grams."
+        },
+        "fibreGrams": {
+          "type": "integer",
+          "description": "Calculated dietary fibre in grams."
+        },
+        "waterLitres": {
+          "type": "integer",
+          "description": "Hydration logged in litres."
+        },
+        "sharedWithTeam": {
+          "type": "boolean",
+          "description": "Whether this meal schedule is shared with the team feed."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility scope.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "teamName",
+        "dateIso",
+        "mealSlot",
+        "scheduleTitle",
+        "itemsSummary",
+        "caloriesKcal",
+        "proteinGrams",
+        "carbsGrams",
+        "fatGrams",
+        "fibreGrams",
+        "waterLitres",
+        "sharedWithTeam",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "FitnessProgressEntry": {
+      "title": "FitnessProgressEntry",
+      "description": "Longitudinal fitness check-in tracking bodyweight, key lift benchmark, 5K run pace, and readiness over time.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the member.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the member.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "teamName": {
+          "type": "string",
+          "description": "Member's team affiliation.",
+          "enum": [
+            "Iron Barbell Squad",
+            "Riverside Tempo Crew",
+            "Fat-Loss & Macro Titans",
+            "Duo Accountability Chargers"
+          ]
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Check-in date (YYYY-MM-DD).",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "bodyweightKg": {
+          "type": "integer",
+          "description": "Bodyweight in kilograms."
+        },
+        "benchmarkLiftKg": {
+          "type": "integer",
+          "description": "Primary compound lift working/1RM weight in kilograms."
+        },
+        "fiveKmTimeSeconds": {
+          "type": "integer",
+          "description": "5K run benchmark time in seconds."
+        },
+        "weeklySessionsCount": {
+          "type": "integer",
+          "description": "Completed training sessions in the week."
+        },
+        "readinessScore": {
+          "type": "integer",
+          "description": "Recovery and energy score from 1 to 10."
+        },
+        "note": {
+          "type": "string",
+          "description": "Progress reflection note.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "sharedWithTeam": {
+          "type": "boolean",
+          "description": "Whether this progress check-in is shared with the team."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Community visibility scope.",
+          "enum": ["community"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "teamName",
+        "dateIso",
+        "bodyweightKg",
+        "benchmarkLiftKg",
+        "fiveKmTimeSeconds",
+        "weeklySessionsCount",
+        "readinessScore",
+        "note",
+        "sharedWithTeam",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "WorkoutTemplate": {
+      "title": "WorkoutTemplate",
+      "description": "User-saved custom or recurring multi-exercise workout routine template synced for quick daily logging.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the template owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Custom template name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "focusCategory": {
+          "type": "string",
+          "description": "Target muscle group or routine focus category.",
+          "enum": [
+            "Glutes",
+            "Hamstrings",
+            "Quads",
+            "Calves",
+            "Abdominals",
+            "Side Abdominals",
+            "Chest",
+            "Triceps",
+            "Biceps",
+            "Shoulders",
+            "Rear Delts",
+            "Traps",
+            "Back",
+            "Strength Training",
+            "Weight Loss & Nutrition",
+            "Duo Sessions",
+            "Running Club",
+            "Custom Routine"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Routine notes or coaching summary.",
+          "minLength": 0,
+          "maxLength": 220
+        },
+        "isRecurring": {
+          "type": "boolean",
+          "description": "Whether this template is pinned as a recurring routine."
+        },
+        "recurringScheduleLabel": {
+          "type": "string",
+          "description": "Optional recurring cadence label such as Mon / Wed / Fri.",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "usageCount": {
+          "type": "integer",
+          "description": "Number of times this routine has been applied to daily logs."
+        },
+        "lastUsedDateIso": {
+          "type": "string",
+          "description": "Last applied date in YYYY-MM-DD format or empty string.",
+          "minLength": 0,
+          "maxLength": 10
+        },
+        "createdAtIso": {
+          "type": "string",
+          "description": "Creation date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "exercises": {
+          "type": "array",
+          "description": "Ordered list of exercises in this workout template.",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "exerciseName": {
+                "type": "string",
+                "enum": [
+                  "Barbell Back Squat",
+                  "Trap-Bar Deadlift",
+                  "Barbell Bench Press",
+                  "Overhead Barbell Press",
+                  "Romanian Deadlift (RDL)",
+                  "Kettlebell Front Rack Squat",
+                  "Weighted Pull-Ups",
+                  "Dumbbell Bulgarian Split Squat",
+                  "Barbell Hip Thrust",
+                  "5K Tempo Treadmill / Track Run"
+                ]
+              },
+              "sets": { "type": "integer" },
+              "reps": { "type": "integer" },
+              "weightKg": { "type": "integer" },
+              "notes": { "type": "string", "minLength": 0, "maxLength": 240 },
+              "trainerVideoUrl": { "type": "string", "minLength": 0, "maxLength": 300 },
+              "trainerFormCue": { "type": "string", "minLength": 0, "maxLength": 240 }
+            },
+            "required": ["id", "exerciseName", "sets", "reps", "weightKg", "notes"]
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "focusCategory",
+        "description",
+        "isRecurring",
+        "recurringScheduleLabel",
+        "usageCount",
+        "lastUsedDateIso",
+        "createdAtIso",
+        "exercises",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RunLog": {
+      "title": "RunLog",
+      "description": "GPS-tracked or simulated run session with speed, distance, calories burned, splits, and geographic route signature for comparing time improvements across runs.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the registered runner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Display name of the runner.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Run date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startedAtIso": {
+          "type": "string",
+          "description": "ISO timestamp when run started.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "endedAtIso": {
+          "type": "string",
+          "description": "ISO timestamp when run ended.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "routeName": {
+          "type": "string",
+          "description": "Human-readable name for this geographic route.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "routeSignature": {
+          "type": "string",
+          "description": "Canonical geographic signature encoding start, midpoint, end, and distance bucket.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "startLat": { "type": "number" },
+        "startLng": { "type": "number" },
+        "endLat": { "type": "number" },
+        "endLng": { "type": "number" },
+        "distanceMeters": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "avgSpeedKmh": { "type": "number" },
+        "maxSpeedKmh": { "type": "number" },
+        "avgPaceSecPerKm": { "type": "integer" },
+        "caloriesBurned": { "type": "integer" },
+        "bodyweightKgUsed": { "type": "integer" },
+        "elevationGainM": { "type": "integer" },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 120,
+          "items": {
+            "type": "object",
+            "properties": {
+              "lat": { "type": "number" },
+              "lng": { "type": "number" },
+              "timestampMs": { "type": "number" },
+              "accuracyMeters": { "type": "number" },
+              "altitudeMeters": { "type": "number" },
+              "speedMps": { "type": "number" }
+            },
+            "required": ["lat", "lng", "timestampMs"]
+          }
+        },
+        "splits": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "kmIndex": { "type": "integer" },
+              "splitSeconds": { "type": "integer" },
+              "paceSecPerKm": { "type": "integer" },
+              "elevationDeltaM": { "type": "integer" }
+            },
+            "required": ["kmIndex", "splitSeconds", "paceSecPerKm"]
+          }
+        },
+        "source": {
+          "type": "string",
+          "enum": ["gps_live", "gps_simulated", "manual_route"]
+        },
+        "weather": {
+          "type": "object",
+          "description": "Real-time or historical local meteorological conditions recorded for the run.",
+          "properties": {
+            "capturedAtIso": { "type": "string" },
+            "temperatureC": { "type": "number" },
+            "feelsLikeC": { "type": "number" },
+            "conditionText": { "type": "string" },
+            "conditionType": { "type": "string" },
+            "iconCode": { "type": "string", "minLength": 2, "maxLength": 16 },
+            "iconBaseUri": { "type": "string" },
+            "windSpeedKmh": { "type": "number" },
+            "windCardinal": { "type": "string" },
+            "windDegrees": { "type": "number" },
+            "windGustKmh": { "type": "number" },
+            "humidityPct": { "type": "number" },
+            "precipProbabilityPct": { "type": "number" },
+            "precipMm": { "type": "number" },
+            "uvIndex": { "type": "number" },
+            "cloudCoverPct": { "type": "number" },
+            "isDaytime": { "type": "boolean" },
+            "provider": { "type": "string", "enum": ["openweathermap", "google_weather", "open_meteo", "regional_estimate_fallback"] }
+          },
+          "required": [
+            "capturedAtIso",
+            "temperatureC",
+            "feelsLikeC",
+            "conditionText",
+            "conditionType",
+            "windSpeedKmh",
+            "windCardinal",
+            "humidityPct",
+            "precipProbabilityPct",
+            "provider"
+          ]
+        },
+        "footageClips": {
+          "type": "array",
+          "description": "Metadata descriptors for real-time camera/HUD video footage recorded during or attached to this run.",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "recordedAtIso": { "type": "string" },
+              "durationSeconds": { "type": "integer" },
+              "mimeType": { "type": "string" },
+              "sizeBytes": { "type": "integer" },
+              "source": { "type": "string", "enum": ["camera_live", "camera_hud_composite", "telemetry_canvas", "uploaded_video"] },
+              "label": { "type": "string" },
+              "lat": { "type": "number" },
+              "lng": { "type": "number" },
+              "altitudeMeters": { "type": "number" },
+              "sessionElapsedSeconds": { "type": "integer" },
+              "distanceMeters": { "type": "integer" },
+              "kmIndex": { "type": "integer" },
+              "speedKmhAtCapture": { "type": "number" }
+            },
+            "required": ["id", "recordedAtIso", "durationSeconds", "mimeType", "sizeBytes", "source", "label"]
+          }
+        },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "dateIso",
+        "startedAtIso",
+        "endedAtIso",
+        "routeName",
+        "routeSignature",
+        "startLat",
+        "startLng",
+        "endLat",
+        "endLng",
+        "distanceMeters",
+        "durationSeconds",
+        "avgSpeedKmh",
+        "maxSpeedKmh",
+        "avgPaceSecPerKm",
+        "caloriesBurned",
+        "bodyweightKgUsed",
+        "elevationGainM",
+        "points",
+        "splits",
+        "source",
+        "notes",
+        "createdAt"
+      ]
+    },
+    "CycleLog": {
+      "title": "CycleLog",
+      "description": "GPS-tracked or planned cycling session segmented separately from running, storing bike make/model engineering assumptions, estimated power, calories, weather conditions, and route signature.",
+      "type": "object",
+      "properties": {
+        "activityType": { "type": "string", "enum": ["cycling"] },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dateIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "startedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "endedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "routeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "routeSignature": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "startLat": { "type": "number" },
+        "startLng": { "type": "number" },
+        "endLat": { "type": "number" },
+        "endLng": { "type": "number" },
+        "distanceMeters": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "avgSpeedKmh": { "type": "number" },
+        "maxSpeedKmh": { "type": "number" },
+        "avgPaceSecPerKm": { "type": "integer" },
+        "caloriesBurned": { "type": "integer" },
+        "estimatedPowerWatts": { "type": "integer" },
+        "bodyweightKgUsed": { "type": "integer" },
+        "elevationGainM": { "type": "integer" },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 120,
+          "items": {
+            "type": "object",
+            "properties": {
+              "lat": { "type": "number" },
+              "lng": { "type": "number" },
+              "timestampMs": { "type": "number" },
+              "accuracyMeters": { "type": "number" },
+              "altitudeMeters": { "type": "number" },
+              "speedMps": { "type": "number" }
+            },
+            "required": ["lat", "lng", "timestampMs"]
+          }
+        },
+        "splits": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "kmIndex": { "type": "integer" },
+              "splitSeconds": { "type": "integer" },
+              "paceSecPerKm": { "type": "integer" },
+              "elevationDeltaM": { "type": "integer" }
+            },
+            "required": ["kmIndex", "splitSeconds", "paceSecPerKm"]
+          }
+        },
+        "source": {
+          "type": "string",
+          "enum": ["gps_live", "gps_simulated", "manual_route"]
+        },
+        "bikeMake": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "bikeModel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "bikeAssumptions": {
+          "type": "object",
+          "properties": {
+            "bikeCategory": {
+              "type": "string",
+              "enum": [
+                "road_aero",
+                "road_endurance",
+                "gravel",
+                "mtb",
+                "hybrid_commuter",
+                "folding_city",
+                "ebike",
+                "tt_triathlon"
+              ]
+            },
+            "categoryLabel": { "type": "string" },
+            "estimatedBikeWeightKg": { "type": "number" },
+            "tireWidthMm": { "type": "number" },
+            "rollingResistanceCrr": { "type": "number" },
+            "dragAreaCdaM2": { "type": "number" },
+            "drivetrainEfficiency": { "type": "number" },
+            "expectedCruiseSpeedKmhMin": { "type": "number" },
+            "expectedCruiseSpeedKmhMax": { "type": "number" },
+            "calorieMultiplierFactor": { "type": "number" },
+            "ebikeAssistReductionPct": { "type": "number" },
+            "assumptionRationale": { "type": "string" },
+            "inferredBy": { "type": "string", "enum": ["gemini_ai", "bike_catalog_fallback", "user_custom"] }
+          },
+          "required": [
+            "bikeCategory",
+            "categoryLabel",
+            "estimatedBikeWeightKg",
+            "tireWidthMm",
+            "rollingResistanceCrr",
+            "dragAreaCdaM2",
+            "drivetrainEfficiency",
+            "expectedCruiseSpeedKmhMin",
+            "expectedCruiseSpeedKmhMax",
+            "calorieMultiplierFactor",
+            "ebikeAssistReductionPct",
+            "assumptionRationale",
+            "inferredBy"
+          ]
+        },
+        "weather": {
+          "type": "object",
+          "description": "Real-time or historical local meteorological conditions recorded for the ride.",
+          "properties": {
+            "capturedAtIso": { "type": "string" },
+            "temperatureC": { "type": "number" },
+            "feelsLikeC": { "type": "number" },
+            "conditionText": { "type": "string" },
+            "conditionType": { "type": "string" },
+            "iconCode": { "type": "string", "minLength": 2, "maxLength": 16 },
+            "iconBaseUri": { "type": "string" },
+            "windSpeedKmh": { "type": "number" },
+            "windCardinal": { "type": "string" },
+            "windDegrees": { "type": "number" },
+            "windGustKmh": { "type": "number" },
+            "humidityPct": { "type": "number" },
+            "precipProbabilityPct": { "type": "number" },
+            "precipMm": { "type": "number" },
+            "uvIndex": { "type": "number" },
+            "cloudCoverPct": { "type": "number" },
+            "isDaytime": { "type": "boolean" },
+            "provider": { "type": "string", "enum": ["openweathermap", "google_weather", "open_meteo", "regional_estimate_fallback"] }
+          }
+        },
+        "footageClips": {
+          "type": "array",
+          "description": "Metadata descriptors for real-time camera/HUD video footage recorded during or attached to this ride.",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "recordedAtIso": { "type": "string" },
+              "durationSeconds": { "type": "integer" },
+              "mimeType": { "type": "string" },
+              "sizeBytes": { "type": "integer" },
+              "source": { "type": "string", "enum": ["camera_live", "camera_hud_composite", "telemetry_canvas", "uploaded_video"] },
+              "label": { "type": "string" },
+              "lat": { "type": "number" },
+              "lng": { "type": "number" },
+              "altitudeMeters": { "type": "number" },
+              "sessionElapsedSeconds": { "type": "integer" },
+              "distanceMeters": { "type": "integer" },
+              "kmIndex": { "type": "integer" },
+              "speedKmhAtCapture": { "type": "number" }
+            },
+            "required": ["id", "recordedAtIso", "durationSeconds", "mimeType", "sizeBytes", "source", "label"]
+          }
+        },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "activityType",
+        "userId",
+        "userName",
+        "dateIso",
+        "startedAtIso",
+        "endedAtIso",
+        "routeName",
+        "routeSignature",
+        "startLat",
+        "startLng",
+        "endLat",
+        "endLng",
+        "distanceMeters",
+        "durationSeconds",
+        "avgSpeedKmh",
+        "maxSpeedKmh",
+        "avgPaceSecPerKm",
+        "caloriesBurned",
+        "estimatedPowerWatts",
+        "bodyweightKgUsed",
+        "elevationGainM",
+        "points",
+        "splits",
+        "source",
+        "bikeMake",
+        "bikeModel",
+        "bikeAssumptions",
+        "notes",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trainer administrator role records."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberProfile" },
+      "description": "Public community profiles for Collett Personal Training members."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/TrainingOffer" },
+      "description": "Training offers and pricing packages."
+    },
+    "/slots/{slotId}": {
+      "schema": { "$ref": "#/entities/DiarySlot" },
+      "description": "Interactive diary availability slots."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Confirmed individual, duo, and group session bookings."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CommunityMessage" },
+      "description": "Community club channel posts and direct mate accountability messages."
+    },
+    "/forumPosts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Community forum threads and informal member meetup posts."
+    },
+    "/forumReplies/{replyId}": {
+      "schema": { "$ref": "#/entities/ForumReply" },
+      "description": "Replies on community forum posts."
+    },
+    "/achievements/{achievementId}": {
+      "schema": { "$ref": "#/entities/AchievementBadge" },
+      "description": "Earned client achievement badges displayed on user profiles."
+    },
+    "/socialPosts/{socialPostId}": {
+      "schema": { "$ref": "#/entities/SocialMediaHighlight" },
+      "description": "Admin cross-network social posts and opted-in member workout/meal social highlights."
+    },
+    "/freeEventRsvps/{rsvpId}": {
+      "schema": { "$ref": "#/entities/FreeEventRsvp" },
+      "description": "Client attendance declarations for free Saturday Irchester Park Run and Collett PT community events."
+    },
+    "/workoutLogs/{workoutId}": {
+      "schema": { "$ref": "#/entities/WorkoutLog" },
+      "description": "Daily exercise set, rep, and weight logs recorded in User Profiles and displayed as Recent Workout cards."
+    },
+    "/mealSchedules/{mealId}": {
+      "schema": { "$ref": "#/entities/MealScheduleEntry" },
+      "description": "Uploaded client meal schedules with calculated calories and macronutrients accumulated over time."
+    },
+    "/progressCheckins/{checkinId}": {
+      "schema": { "$ref": "#/entities/FitnessProgressEntry" },
+      "description": "Longitudinal client fitness progress check-ins over time."
+    },
+    "/workoutTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/WorkoutTemplate" },
+      "description": "Saved custom and recurring workout templates for quick daily logging."
+    },
+    "/runLogs/{runId}": {
+      "schema": { "$ref": "#/entities/RunLog" },
+      "description": "GPS-tracked runs per registered user for speed, calorie calculation, live weather, and geographic time improvements."
+    },
+    "/cycleLogs/{cycleId}": {
+      "schema": { "$ref": "#/entities/CycleLog" },
+      "description": "Segmented GPS-tracked rides per registered user with bike make/model engineering assumptions, estimated power, weather, and route comparisons."
+    }
+  }
+}

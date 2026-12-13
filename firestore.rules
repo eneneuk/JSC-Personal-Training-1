@@ -1,0 +1,1151 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Phase 3: Reusable Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'jsc.pt.performance@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints (Pillar 2: Anti-Update-Gap)
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'createdAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.role in ['trainer_admin'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMemberProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'goal', 'bio', 'sessionsCompleted', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'goal',
+          'bio',
+          'sessionsCompleted',
+          'challengesCompleted',
+          'personalBestsCount',
+          'latestPbSummary',
+          'socialConsentGranted',
+          'socialPlatform',
+          'socialHandle',
+          'teamName',
+          'specificGoalTarget',
+          'targetDailyCalories',
+          'targetProteinGrams',
+          'targetCarbsGrams',
+          'targetFatGrams',
+          'currentWeightKg',
+          'targetWeightKg',
+          'shareBookingsWithCommunity',
+          'allowDirectMessages',
+          'shareMealsWithCommunity',
+          'shareProgressWithCommunity',
+          'visibility',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.goal in ['Strength Training', 'Weight Loss & Nutrition', 'Duo Sessions', 'Running Club'] &&
+        data.bio is string && data.bio.size() >= 0 && data.bio.size() <= 280 &&
+        data.sessionsCompleted is int && data.sessionsCompleted >= 0 && data.sessionsCompleted <= 10000 &&
+        (!('challengesCompleted' in data) || (data.challengesCompleted is int && data.challengesCompleted >= 0 && data.challengesCompleted <= 10000)) &&
+        (!('personalBestsCount' in data) || (data.personalBestsCount is int && data.personalBestsCount >= 0 && data.personalBestsCount <= 10000)) &&
+        (!('latestPbSummary' in data) || (data.latestPbSummary is string && data.latestPbSummary.size() >= 0 && data.latestPbSummary.size() <= 140)) &&
+        (!('socialConsentGranted' in data) || data.socialConsentGranted is bool) &&
+        (!('socialPlatform' in data) || data.socialPlatform in ['none', 'Instagram', 'Strava', 'TikTok', 'X']) &&
+        (!('socialHandle' in data) || (data.socialHandle is string && data.socialHandle.size() >= 0 && data.socialHandle.size() <= 60)) &&
+        (!('teamName' in data) || data.teamName in ['Iron Barbell Squad', 'Riverside Tempo Crew', 'Fat-Loss & Macro Titans', 'Duo Accountability Chargers']) &&
+        (!('specificGoalTarget' in data) || (data.specificGoalTarget is string && data.specificGoalTarget.size() >= 0 && data.specificGoalTarget.size() <= 160)) &&
+        (!('targetDailyCalories' in data) || (data.targetDailyCalories is int && data.targetDailyCalories >= 800 && data.targetDailyCalories <= 8000)) &&
+        (!('targetProteinGrams' in data) || (data.targetProteinGrams is int && data.targetProteinGrams >= 20 && data.targetProteinGrams <= 500)) &&
+        (!('targetCarbsGrams' in data) || (data.targetCarbsGrams is int && data.targetCarbsGrams >= 20 && data.targetCarbsGrams <= 1000)) &&
+        (!('targetFatGrams' in data) || (data.targetFatGrams is int && data.targetFatGrams >= 10 && data.targetFatGrams <= 400)) &&
+        (!('currentWeightKg' in data) || (data.currentWeightKg is int && data.currentWeightKg >= 30 && data.currentWeightKg <= 300)) &&
+        (!('targetWeightKg' in data) || (data.targetWeightKg is int && data.targetWeightKg >= 30 && data.targetWeightKg <= 300)) &&
+        (!('shareBookingsWithCommunity' in data) || data.shareBookingsWithCommunity is bool) &&
+        (!('allowDirectMessages' in data) || data.allowDirectMessages is bool) &&
+        (!('shareMealsWithCommunity' in data) || data.shareMealsWithCommunity is bool) &&
+        (!('shareProgressWithCommunity' in data) || data.shareProgressWithCommunity is bool) &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainingOffer(data) {
+      return data.keys().hasAll(['title', 'category', 'description', 'pricePence', 'durationMinutes', 'maxParticipants', 'sessionFormat', 'active', 'authorId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'category', 'description', 'pricePence', 'durationMinutes', 'maxParticipants', 'sessionFormat', 'active', 'authorId', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.category in ['strength', 'nutrition_group', 'duo', 'running_club'] &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 600 &&
+        data.pricePence is int && data.pricePence >= 500 && data.pricePence <= 100000 &&
+        data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 240 &&
+        data.maxParticipants is int && data.maxParticipants >= 1 && data.maxParticipants <= 50 &&
+        data.sessionFormat in ['1-on-1', 'Duo (2 Mates)', 'Small Group (Up to 8)', 'Run Club (Up to 16)'] &&
+        data.active is bool &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDiarySlot(data) {
+      return data.keys().hasAll(['offerId', 'offerTitle', 'category', 'dateIso', 'startTime', 'durationMinutes', 'pricePence', 'maxCapacity', 'bookedCount', 'location', 'status', 'authorId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['offerId', 'offerTitle', 'category', 'dateIso', 'startTime', 'durationMinutes', 'pricePence', 'maxCapacity', 'bookedCount', 'location', 'status', 'authorId', 'createdAt', 'updatedAt']) &&
+        data.offerId is string && data.offerId.size() >= 1 && data.offerId.size() <= 128 && data.offerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.offerTitle is string && data.offerTitle.size() >= 2 && data.offerTitle.size() <= 100 &&
+        data.category in ['strength', 'nutrition_group', 'duo', 'running_club'] &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^\\d{2}:\\d{2}$') &&
+        data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 240 &&
+        data.pricePence is int && data.pricePence >= 500 && data.pricePence <= 100000 &&
+        data.maxCapacity is int && data.maxCapacity >= 1 && data.maxCapacity <= 50 &&
+        data.bookedCount is int && data.bookedCount >= 0 && data.bookedCount <= data.maxCapacity &&
+        data.location is string && data.location.size() >= 2 && data.location.size() <= 120 &&
+        data.status in ['open', 'full', 'cancelled'] &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll(['slotId', 'offerTitle', 'dateIso', 'startTime', 'userId', 'userName', 'bookingType', 'spotsBooked', 'partnerId', 'partnerName', 'amountPaidPence', 'paymentRef', 'status', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slotId', 'offerTitle', 'dateIso', 'startTime', 'userId', 'userName', 'bookingType', 'spotsBooked', 'partnerId', 'partnerName', 'amountPaidPence', 'paymentRef', 'status', 'sharedWithCommunity', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 128 && data.slotId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.offerTitle is string && data.offerTitle.size() >= 2 && data.offerTitle.size() <= 100 &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^\\d{2}:\\d{2}$') &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.bookingType in ['individual', 'duo', 'group'] &&
+        data.spotsBooked is int && data.spotsBooked >= 1 && data.spotsBooked <= 4 &&
+        data.partnerId is string && data.partnerId.size() >= 1 && data.partnerId.size() <= 128 && data.partnerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 80 &&
+        data.amountPaidPence is int && data.amountPaidPence >= 500 && data.amountPaidPence <= 400000 &&
+        data.paymentRef is string && data.paymentRef.size() >= 4 && data.paymentRef.size() <= 64 && data.paymentRef.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.status in ['confirmed', 'cancelled'] &&
+        (!('sharedWithCommunity' in data) || data.sharedWithCommunity is bool) &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'recipientId', 'recipientName', 'channel', 'text', 'linkedSlotId', 'linkedSlotLabel', 'createdAt']) &&
+        data.keys().hasOnly(['senderId', 'senderName', 'recipientId', 'recipientName', 'channel', 'text', 'linkedSlotId', 'linkedSlotLabel', 'createdAt']) &&
+        data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 && data.senderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 128 && data.recipientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 80 &&
+        data.channel in ['general', 'running_club', 'duo_finder', 'nutrition', 'direct'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.linkedSlotId is string && data.linkedSlotId.size() >= 1 && data.linkedSlotId.size() <= 128 && data.linkedSlotId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.linkedSlotLabel is string && data.linkedSlotLabel.size() >= 0 && data.linkedSlotLabel.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidForumPost(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'category', 'title', 'body', 'meetupLocation', 'meetupDateIso', 'rsvpCount', 'replyCount', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['authorId', 'authorName', 'category', 'title', 'body', 'meetupLocation', 'meetupDateIso', 'rsvpCount', 'replyCount', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.category in ['Informal Meetup', 'Training Discussion', 'Meal & Macro Prep', 'Race & Pacing Crew'] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 1000 &&
+        data.meetupLocation is string && data.meetupLocation.size() >= 0 && data.meetupLocation.size() <= 120 &&
+        data.meetupDateIso is string && data.meetupDateIso.size() >= 1 && data.meetupDateIso.size() <= 40 &&
+        data.rsvpCount is int && data.rsvpCount >= 0 && data.rsvpCount <= 500 &&
+        data.replyCount is int && data.replyCount >= 0 && data.replyCount <= 1000 &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidForumReply(data) {
+      return data.keys().hasAll(['postId', 'authorId', 'authorName', 'body', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['postId', 'authorId', 'authorName', 'body', 'visibility', 'createdAt']) &&
+        data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 && data.postId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 600 &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAchievementBadge(data) {
+      return data.keys().hasAll(['userId', 'userName', 'badgeCode', 'badgeTitle', 'category', 'detail', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'userName', 'badgeCode', 'badgeTitle', 'category', 'detail', 'visibility', 'createdAt']) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.badgeCode in ['first_session', 'five_club', 'ten_club', 'duo_partner', 'run_club_pacer', 'macro_streak', 'heavy_lifter_pb', 'meetup_host'] &&
+        data.badgeTitle is string && data.badgeTitle.size() >= 2 && data.badgeTitle.size() <= 80 &&
+        data.category in ['session_milestone', 'challenge_completed', 'personal_best', 'duo_accountability'] &&
+        data.detail is string && data.detail.size() >= 2 && data.detail.size() <= 160 &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSocialPost(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'sourcePlatform', 'socialHandle', 'highlightType', 'caption', 'workoutOrMealTag', 'syndicatedNetworks', 'userConsentVerified', 'likesCount', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['authorId', 'authorName', 'sourcePlatform', 'socialHandle', 'highlightType', 'caption', 'workoutOrMealTag', 'syndicatedNetworks', 'userConsentVerified', 'likesCount', 'visibility', 'createdAt', 'updatedAt']) &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 && data.authorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.sourcePlatform in ['Instagram', 'Strava', 'TikTok', 'X', 'In-App Workout Log', 'All Official Channels'] &&
+        data.socialHandle is string && data.socialHandle.size() >= 1 && data.socialHandle.size() <= 60 &&
+        data.highlightType in ['Workout Highlight', 'Recent Workout', 'Nutrition & Meal Prep', 'Personal Best', 'Trainer Broadcast'] &&
+        data.caption is string && data.caption.size() >= 2 && data.caption.size() <= 500 &&
+        data.workoutOrMealTag is string && data.workoutOrMealTag.size() >= 2 && data.workoutOrMealTag.size() <= 120 &&
+        data.syndicatedNetworks is string && data.syndicatedNetworks.size() >= 2 && data.syndicatedNetworks.size() <= 120 &&
+        data.userConsentVerified is bool &&
+        data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 10000 &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFreeEventRsvp(data) {
+      return data.keys().hasAll(['eventId', 'eventTitle', 'saturdayDateIso', 'userId', 'userName', 'paceGroup', 'bringingMateName', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['eventId', 'eventTitle', 'saturdayDateIso', 'userId', 'userName', 'paceGroup', 'bringingMateName', 'visibility', 'createdAt']) &&
+        data.eventId is string && data.eventId.size() >= 2 && data.eventId.size() <= 128 && data.eventId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.eventTitle is string && data.eventTitle.size() >= 2 && data.eventTitle.size() <= 120 &&
+        data.saturdayDateIso is string && data.saturdayDateIso.size() == 10 && data.saturdayDateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.paceGroup in ['Sub-22m Tempo Crew', '25m-28m Social Pace', '30m+ Run/Walk & Talk', 'First-Timer Welcome Squad'] &&
+        data.bringingMateName is string && data.bringingMateName.size() >= 1 && data.bringingMateName.size() <= 80 &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkoutLog(data) {
+      return data.keys().hasAll(['userId', 'userName', 'dateIso', 'exerciseName', 'sets', 'reps', 'weightKg', 'totalVolumeKg', 'notes', 'sharedToSocialFeed', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'userName', 'dateIso', 'exerciseName', 'sets', 'reps', 'weightKg', 'totalVolumeKg', 'notes', 'sharedToSocialFeed', 'visibility', 'createdAt']) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.exerciseName in [
+          'Barbell Back Squat',
+          'Trap-Bar Deadlift',
+          'Barbell Bench Press',
+          'Overhead Barbell Press',
+          'Romanian Deadlift (RDL)',
+          'Kettlebell Front Rack Squat',
+          'Weighted Pull-Ups',
+          'Dumbbell Bulgarian Split Squat',
+          'Barbell Hip Thrust',
+          '5K Tempo Treadmill / Track Run'
+        ] &&
+        data.sets is int && data.sets >= 1 && data.sets <= 20 &&
+        data.reps is int && data.reps >= 1 && data.reps <= 100 &&
+        data.weightKg is int && data.weightKg >= 0 && data.weightKg <= 500 &&
+        data.totalVolumeKg is int && data.totalVolumeKg >= 0 && data.totalVolumeKg <= 500000 &&
+        data.notes is string && data.notes.size() >= 0 && data.notes.size() <= 240 &&
+        data.sharedToSocialFeed is bool &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMealScheduleEntry(data) {
+      return data.keys().hasAll(['userId', 'userName', 'teamName', 'dateIso', 'mealSlot', 'scheduleTitle', 'itemsSummary', 'caloriesKcal', 'proteinGrams', 'carbsGrams', 'fatGrams', 'fibreGrams', 'waterLitres', 'sharedWithTeam', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'userName', 'teamName', 'dateIso', 'mealSlot', 'scheduleTitle', 'itemsSummary', 'caloriesKcal', 'proteinGrams', 'carbsGrams', 'fatGrams', 'fibreGrams', 'waterLitres', 'sharedWithTeam', 'visibility', 'createdAt']) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.teamName in ['Iron Barbell Squad', 'Riverside Tempo Crew', 'Fat-Loss & Macro Titans', 'Duo Accountability Chargers'] &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.mealSlot in ['Breakfast', 'Mid-Morning Fuel', 'Lunch', 'Pre/Post-Workout', 'Dinner', 'Snack', 'Full Day Schedule Upload'] &&
+        data.scheduleTitle is string && data.scheduleTitle.size() >= 2 && data.scheduleTitle.size() <= 140 &&
+        data.itemsSummary is string && data.itemsSummary.size() >= 2 && data.itemsSummary.size() <= 500 &&
+        data.caloriesKcal is int && data.caloriesKcal >= 0 && data.caloriesKcal <= 10000 &&
+        data.proteinGrams is int && data.proteinGrams >= 0 && data.proteinGrams <= 600 &&
+        data.carbsGrams is int && data.carbsGrams >= 0 && data.carbsGrams <= 1200 &&
+        data.fatGrams is int && data.fatGrams >= 0 && data.fatGrams <= 500 &&
+        data.fibreGrams is int && data.fibreGrams >= 0 && data.fibreGrams <= 200 &&
+        data.waterLitres is int && data.waterLitres >= 0 && data.waterLitres <= 15 &&
+        data.sharedWithTeam is bool &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFitnessProgressEntry(data) {
+      return data.keys().hasAll(['userId', 'userName', 'teamName', 'dateIso', 'bodyweightKg', 'benchmarkLiftKg', 'fiveKmTimeSeconds', 'weeklySessionsCount', 'readinessScore', 'note', 'sharedWithTeam', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'userName', 'teamName', 'dateIso', 'bodyweightKg', 'benchmarkLiftKg', 'fiveKmTimeSeconds', 'weeklySessionsCount', 'readinessScore', 'note', 'sharedWithTeam', 'visibility', 'createdAt']) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.teamName in ['Iron Barbell Squad', 'Riverside Tempo Crew', 'Fat-Loss & Macro Titans', 'Duo Accountability Chargers'] &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.bodyweightKg is int && data.bodyweightKg >= 30 && data.bodyweightKg <= 300 &&
+        data.benchmarkLiftKg is int && data.benchmarkLiftKg >= 0 && data.benchmarkLiftKg <= 500 &&
+        data.fiveKmTimeSeconds is int && data.fiveKmTimeSeconds >= 600 && data.fiveKmTimeSeconds <= 5400 &&
+        data.weeklySessionsCount is int && data.weeklySessionsCount >= 0 && data.weeklySessionsCount <= 21 &&
+        data.readinessScore is int && data.readinessScore >= 1 && data.readinessScore <= 10 &&
+        data.note is string && data.note.size() >= 0 && data.note.size() <= 240 &&
+        data.sharedWithTeam is bool &&
+        data.visibility in ['community'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkoutTemplateExercise(ex) {
+      return ex is map &&
+        ex.keys().hasAll(['id', 'exerciseName', 'sets', 'reps', 'weightKg', 'notes']) &&
+        ex.keys().hasOnly(['id', 'exerciseName', 'sets', 'reps', 'weightKg', 'notes', 'trainerVideoUrl', 'trainerFormCue']) &&
+        ex.id is string && ex.id.size() >= 1 && ex.id.size() <= 128 &&
+        ex.exerciseName in [
+          'Barbell Back Squat',
+          'Trap-Bar Deadlift',
+          'Barbell Bench Press',
+          'Overhead Barbell Press',
+          'Romanian Deadlift (RDL)',
+          'Kettlebell Front Rack Squat',
+          'Weighted Pull-Ups',
+          'Dumbbell Bulgarian Split Squat',
+          'Barbell Hip Thrust',
+          '5K Tempo Treadmill / Track Run'
+        ] &&
+        ex.sets is int && ex.sets >= 1 && ex.sets <= 20 &&
+        ex.reps is int && ex.reps >= 1 && ex.reps <= 100 &&
+        ex.weightKg is int && ex.weightKg >= 0 && ex.weightKg <= 500 &&
+        ex.notes is string && ex.notes.size() >= 0 && ex.notes.size() <= 240 &&
+        (!('trainerVideoUrl' in ex) || (ex.trainerVideoUrl is string && ex.trainerVideoUrl.size() >= 0 && ex.trainerVideoUrl.size() <= 300)) &&
+        (!('trainerFormCue' in ex) || (ex.trainerFormCue is string && ex.trainerFormCue.size() >= 0 && ex.trainerFormCue.size() <= 240));
+    }
+
+    function isValidWorkoutTemplate(data) {
+      return data.keys().hasAll(['userId', 'name', 'focusCategory', 'description', 'isRecurring', 'recurringScheduleLabel', 'usageCount', 'lastUsedDateIso', 'createdAtIso', 'exercises', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'name', 'focusCategory', 'description', 'isRecurring', 'recurringScheduleLabel', 'usageCount', 'lastUsedDateIso', 'createdAtIso', 'exercises', 'createdAt', 'updatedAt']) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.focusCategory in [
+          'Glutes',
+          'Hamstrings',
+          'Quads',
+          'Calves',
+          'Abdominals',
+          'Side Abdominals',
+          'Chest',
+          'Triceps',
+          'Biceps',
+          'Shoulders',
+          'Rear Delts',
+          'Traps',
+          'Back',
+          'Strength Training',
+          'Weight Loss & Nutrition',
+          'Duo Sessions',
+          'Running Club',
+          'Custom Routine'
+        ] &&
+        data.description is string && data.description.size() >= 0 && data.description.size() <= 220 &&
+        data.isRecurring is bool &&
+        data.recurringScheduleLabel is string && data.recurringScheduleLabel.size() >= 0 && data.recurringScheduleLabel.size() <= 60 &&
+        data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 100000 &&
+        data.lastUsedDateIso is string && (data.lastUsedDateIso == '' || (data.lastUsedDateIso.size() == 10 && data.lastUsedDateIso.matches('^\\d{4}-\\d{2}-\\d{2}$'))) &&
+        data.createdAtIso is string && data.createdAtIso.size() == 10 && data.createdAtIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.exercises is list && data.exercises.size() >= 1 && data.exercises.size() <= 20 &&
+        isValidWorkoutTemplateExercise(data.exercises[0]) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRunPoint(pt) {
+      return pt is map &&
+        pt.keys().hasAll(['lat', 'lng', 'timestampMs']) &&
+        pt.keys().hasOnly(['lat', 'lng', 'timestampMs', 'accuracyMeters', 'altitudeMeters', 'speedMps']) &&
+        pt.lat is number && pt.lat >= -90 && pt.lat <= 90 &&
+        pt.lng is number && pt.lng >= -180 && pt.lng <= 180 &&
+        pt.timestampMs is number && pt.timestampMs >= 0 &&
+        (!('accuracyMeters' in pt) || (pt.accuracyMeters is number && pt.accuracyMeters >= 0 && pt.accuracyMeters <= 5000)) &&
+        (!('altitudeMeters' in pt) || (pt.altitudeMeters is number && pt.altitudeMeters >= -500 && pt.altitudeMeters <= 10000)) &&
+        (!('speedMps' in pt) || (pt.speedMps is number && pt.speedMps >= 0 && pt.speedMps <= 25));
+    }
+
+    function isValidFootageClip(clip) {
+      return clip is map &&
+        clip.keys().hasAll(['id', 'recordedAtIso', 'durationSeconds', 'mimeType', 'sizeBytes', 'source', 'label']) &&
+        clip.keys().hasOnly([
+          'id',
+          'recordedAtIso',
+          'durationSeconds',
+          'mimeType',
+          'sizeBytes',
+          'source',
+          'label',
+          'lat',
+          'lng',
+          'altitudeMeters',
+          'sessionElapsedSeconds',
+          'distanceMeters',
+          'kmIndex',
+          'speedKmhAtCapture'
+        ]) &&
+        clip.id is string && clip.id.size() >= 1 && clip.id.size() <= 128 &&
+        clip.recordedAtIso is string && clip.recordedAtIso.size() >= 10 && clip.recordedAtIso.size() <= 40 &&
+        clip.durationSeconds is int && clip.durationSeconds >= 0 && clip.durationSeconds <= 86400 &&
+        clip.mimeType is string && clip.mimeType.size() >= 3 && clip.mimeType.size() <= 80 &&
+        clip.sizeBytes is int && clip.sizeBytes >= 0 && clip.sizeBytes <= 524288000 &&
+        clip.source in ['camera_live', 'camera_hud_composite', 'telemetry_canvas', 'uploaded_video'] &&
+        clip.label is string && clip.label.size() >= 1 && clip.label.size() <= 100 &&
+        (!('lat' in clip) || (clip.lat is number && clip.lat >= -90 && clip.lat <= 90)) &&
+        (!('lng' in clip) || (clip.lng is number && clip.lng >= -180 && clip.lng <= 180)) &&
+        (!('altitudeMeters' in clip) || (clip.altitudeMeters is number && clip.altitudeMeters >= -500 && clip.altitudeMeters <= 10000)) &&
+        (!('sessionElapsedSeconds' in clip) || (clip.sessionElapsedSeconds is int && clip.sessionElapsedSeconds >= 0 && clip.sessionElapsedSeconds <= 86400)) &&
+        (!('distanceMeters' in clip) || (clip.distanceMeters is int && clip.distanceMeters >= 0 && clip.distanceMeters <= 400000)) &&
+        (!('kmIndex' in clip) || (clip.kmIndex is int && clip.kmIndex >= 1 && clip.kmIndex <= 100)) &&
+        (!('speedKmhAtCapture' in clip) || (clip.speedKmhAtCapture is number && clip.speedKmhAtCapture >= 0 && clip.speedKmhAtCapture <= 150));
+    }
+
+    function isValidActivityWeather(w) {
+      return w is map &&
+        w.keys().hasAll([
+          'capturedAtIso',
+          'temperatureC',
+          'feelsLikeC',
+          'conditionText',
+          'conditionType',
+          'windSpeedKmh',
+          'windCardinal',
+          'humidityPct',
+          'precipProbabilityPct',
+          'provider'
+        ]) &&
+        w.keys().hasOnly([
+          'capturedAtIso',
+          'temperatureC',
+          'feelsLikeC',
+          'conditionText',
+          'conditionType',
+          'iconCode',
+          'iconBaseUri',
+          'windSpeedKmh',
+          'windCardinal',
+          'windDegrees',
+          'windGustKmh',
+          'humidityPct',
+          'precipProbabilityPct',
+          'precipMm',
+          'uvIndex',
+          'cloudCoverPct',
+          'isDaytime',
+          'provider'
+        ]) &&
+        w.capturedAtIso is string && w.capturedAtIso.size() >= 10 && w.capturedAtIso.size() <= 40 &&
+        w.temperatureC is number && w.temperatureC >= -50 && w.temperatureC <= 60 &&
+        w.feelsLikeC is number && w.feelsLikeC >= -60 && w.feelsLikeC <= 70 &&
+        w.conditionText is string && w.conditionText.size() >= 1 && w.conditionText.size() <= 80 &&
+        w.conditionType is string && w.conditionType.size() >= 1 && w.conditionType.size() <= 60 &&
+        (!('iconCode' in w) || (w.iconCode is string && w.iconCode.size() >= 2 && w.iconCode.size() <= 16)) &&
+        (!('iconBaseUri' in w) || (w.iconBaseUri is string && w.iconBaseUri.size() >= 0 && w.iconBaseUri.size() <= 240)) &&
+        w.windSpeedKmh is number && w.windSpeedKmh >= 0 && w.windSpeedKmh <= 250 &&
+        w.windCardinal is string && w.windCardinal.size() >= 1 && w.windCardinal.size() <= 20 &&
+        (!('windDegrees' in w) || (w.windDegrees is number && w.windDegrees >= 0 && w.windDegrees <= 360)) &&
+        (!('windGustKmh' in w) || (w.windGustKmh is number && w.windGustKmh >= 0 && w.windGustKmh <= 300)) &&
+        w.humidityPct is number && w.humidityPct >= 0 && w.humidityPct <= 100 &&
+        w.precipProbabilityPct is number && w.precipProbabilityPct >= 0 && w.precipProbabilityPct <= 100 &&
+        (!('precipMm' in w) || (w.precipMm is number && w.precipMm >= 0 && w.precipMm <= 500)) &&
+        (!('uvIndex' in w) || (w.uvIndex is number && w.uvIndex >= 0 && w.uvIndex <= 20)) &&
+        (!('cloudCoverPct' in w) || (w.cloudCoverPct is number && w.cloudCoverPct >= 0 && w.cloudCoverPct <= 100)) &&
+        (!('isDaytime' in w) || w.isDaytime is bool) &&
+        w.provider in ['openweathermap', 'google_weather', 'open_meteo', 'regional_estimate_fallback'];
+    }
+
+    function isValidRunLog(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userName',
+          'dateIso',
+          'startedAtIso',
+          'endedAtIso',
+          'routeName',
+          'routeSignature',
+          'startLat',
+          'startLng',
+          'endLat',
+          'endLng',
+          'distanceMeters',
+          'durationSeconds',
+          'avgSpeedKmh',
+          'maxSpeedKmh',
+          'avgPaceSecPerKm',
+          'caloriesBurned',
+          'bodyweightKgUsed',
+          'elevationGainM',
+          'points',
+          'splits',
+          'source',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'userName',
+          'dateIso',
+          'startedAtIso',
+          'endedAtIso',
+          'routeName',
+          'routeSignature',
+          'startLat',
+          'startLng',
+          'endLat',
+          'endLng',
+          'distanceMeters',
+          'durationSeconds',
+          'avgSpeedKmh',
+          'maxSpeedKmh',
+          'avgPaceSecPerKm',
+          'caloriesBurned',
+          'bodyweightKgUsed',
+          'elevationGainM',
+          'points',
+          'splits',
+          'source',
+          'weather',
+          'footageClips',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.startedAtIso is string && data.startedAtIso.size() >= 10 && data.startedAtIso.size() <= 40 &&
+        data.endedAtIso is string && data.endedAtIso.size() >= 10 && data.endedAtIso.size() <= 40 &&
+        data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 100 &&
+        data.routeSignature is string && data.routeSignature.size() >= 3 && data.routeSignature.size() <= 120 &&
+        data.startLat is number && data.startLat >= -90 && data.startLat <= 90 &&
+        data.startLng is number && data.startLng >= -180 && data.startLng <= 180 &&
+        data.endLat is number && data.endLat >= -90 && data.endLat <= 90 &&
+        data.endLng is number && data.endLng >= -180 && data.endLng <= 180 &&
+        data.distanceMeters is int && data.distanceMeters >= 1 && data.distanceMeters <= 200000 &&
+        data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
+        data.avgSpeedKmh is number && data.avgSpeedKmh >= 0 && data.avgSpeedKmh <= 60 &&
+        data.maxSpeedKmh is number && data.maxSpeedKmh >= 0 && data.maxSpeedKmh <= 70 &&
+        data.avgPaceSecPerKm is int && data.avgPaceSecPerKm >= 0 && data.avgPaceSecPerKm <= 7200 &&
+        data.caloriesBurned is int && data.caloriesBurned >= 0 && data.caloriesBurned <= 20000 &&
+        data.bodyweightKgUsed is int && data.bodyweightKgUsed >= 30 && data.bodyweightKgUsed <= 300 &&
+        data.elevationGainM is int && data.elevationGainM >= 0 && data.elevationGainM <= 10000 &&
+        data.points is list && data.points.size() >= 2 && data.points.size() <= 120 &&
+        isValidRunPoint(data.points[0]) &&
+        isValidRunPoint(data.points[data.points.size() - 1]) &&
+        data.splits is list && data.splits.size() <= 50 &&
+        data.source in ['gps_live', 'gps_simulated', 'manual_route'] &&
+        (!('weather' in data) || isValidActivityWeather(data.weather)) &&
+        (!('footageClips' in data) || (
+          data.footageClips is list &&
+          data.footageClips.size() <= 8 &&
+          (data.footageClips.size() == 0 || (
+            isValidFootageClip(data.footageClips[0]) &&
+            isValidFootageClip(data.footageClips[data.footageClips.size() - 1])
+          ))
+        )) &&
+        data.notes is string && data.notes.size() >= 0 && data.notes.size() <= 240 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBikeAssumptions(ba) {
+      return ba is map &&
+        ba.keys().hasAll([
+          'bikeCategory',
+          'categoryLabel',
+          'estimatedBikeWeightKg',
+          'tireWidthMm',
+          'rollingResistanceCrr',
+          'dragAreaCdaM2',
+          'drivetrainEfficiency',
+          'expectedCruiseSpeedKmhMin',
+          'expectedCruiseSpeedKmhMax',
+          'calorieMultiplierFactor',
+          'ebikeAssistReductionPct',
+          'assumptionRationale',
+          'inferredBy'
+        ]) &&
+        ba.keys().hasOnly([
+          'bikeCategory',
+          'categoryLabel',
+          'estimatedBikeWeightKg',
+          'tireWidthMm',
+          'rollingResistanceCrr',
+          'dragAreaCdaM2',
+          'drivetrainEfficiency',
+          'expectedCruiseSpeedKmhMin',
+          'expectedCruiseSpeedKmhMax',
+          'calorieMultiplierFactor',
+          'ebikeAssistReductionPct',
+          'assumptionRationale',
+          'inferredBy'
+        ]) &&
+        ba.bikeCategory in ['road_aero', 'road_endurance', 'gravel', 'mtb', 'hybrid_commuter', 'folding_city', 'ebike', 'tt_triathlon'] &&
+        ba.categoryLabel is string && ba.categoryLabel.size() >= 2 && ba.categoryLabel.size() <= 60 &&
+        ba.estimatedBikeWeightKg is number && ba.estimatedBikeWeightKg >= 3 && ba.estimatedBikeWeightKg <= 45 &&
+        ba.tireWidthMm is number && ba.tireWidthMm >= 18 && ba.tireWidthMm <= 140 &&
+        ba.rollingResistanceCrr is number && ba.rollingResistanceCrr >= 0.001 && ba.rollingResistanceCrr <= 0.05 &&
+        ba.dragAreaCdaM2 is number && ba.dragAreaCdaM2 >= 0.15 && ba.dragAreaCdaM2 <= 0.95 &&
+        ba.drivetrainEfficiency is number && ba.drivetrainEfficiency >= 0.7 && ba.drivetrainEfficiency <= 1.0 &&
+        ba.expectedCruiseSpeedKmhMin is number && ba.expectedCruiseSpeedKmhMin >= 5 && ba.expectedCruiseSpeedKmhMin <= 60 &&
+        ba.expectedCruiseSpeedKmhMax is number && ba.expectedCruiseSpeedKmhMax >= 8 && ba.expectedCruiseSpeedKmhMax <= 75 &&
+        ba.calorieMultiplierFactor is number && ba.calorieMultiplierFactor >= 0.15 && ba.calorieMultiplierFactor <= 2.0 &&
+        ba.ebikeAssistReductionPct is number && ba.ebikeAssistReductionPct >= 0 && ba.ebikeAssistReductionPct <= 95 &&
+        ba.assumptionRationale is string && ba.assumptionRationale.size() >= 0 && ba.assumptionRationale.size() <= 320 &&
+        ba.inferredBy in ['gemini_ai', 'bike_catalog_fallback', 'user_custom'];
+    }
+
+    function isValidCyclePoint(pt) {
+      return pt is map &&
+        pt.keys().hasAll(['lat', 'lng', 'timestampMs']) &&
+        pt.keys().hasOnly(['lat', 'lng', 'timestampMs', 'accuracyMeters', 'altitudeMeters', 'speedMps']) &&
+        pt.lat is number && pt.lat >= -90 && pt.lat <= 90 &&
+        pt.lng is number && pt.lng >= -180 && pt.lng <= 180 &&
+        pt.timestampMs is number && pt.timestampMs >= 0 &&
+        (!('accuracyMeters' in pt) || (pt.accuracyMeters is number && pt.accuracyMeters >= 0 && pt.accuracyMeters <= 5000)) &&
+        (!('altitudeMeters' in pt) || (pt.altitudeMeters is number && pt.altitudeMeters >= -500 && pt.altitudeMeters <= 10000)) &&
+        (!('speedMps' in pt) || (pt.speedMps is number && pt.speedMps >= 0 && pt.speedMps <= 45));
+    }
+
+    function isValidCycleLog(data) {
+      return data.keys().hasAll([
+          'activityType',
+          'userId',
+          'userName',
+          'dateIso',
+          'startedAtIso',
+          'endedAtIso',
+          'routeName',
+          'routeSignature',
+          'startLat',
+          'startLng',
+          'endLat',
+          'endLng',
+          'distanceMeters',
+          'durationSeconds',
+          'avgSpeedKmh',
+          'maxSpeedKmh',
+          'avgPaceSecPerKm',
+          'caloriesBurned',
+          'estimatedPowerWatts',
+          'bodyweightKgUsed',
+          'elevationGainM',
+          'points',
+          'splits',
+          'source',
+          'bikeMake',
+          'bikeModel',
+          'bikeAssumptions',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'activityType',
+          'userId',
+          'userName',
+          'dateIso',
+          'startedAtIso',
+          'endedAtIso',
+          'routeName',
+          'routeSignature',
+          'startLat',
+          'startLng',
+          'endLat',
+          'endLng',
+          'distanceMeters',
+          'durationSeconds',
+          'avgSpeedKmh',
+          'maxSpeedKmh',
+          'avgPaceSecPerKm',
+          'caloriesBurned',
+          'estimatedPowerWatts',
+          'bodyweightKgUsed',
+          'elevationGainM',
+          'points',
+          'splits',
+          'source',
+          'bikeMake',
+          'bikeModel',
+          'bikeAssumptions',
+          'weather',
+          'footageClips',
+          'notes',
+          'createdAt'
+        ]) &&
+        data.activityType == 'cycling' &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.startedAtIso is string && data.startedAtIso.size() >= 10 && data.startedAtIso.size() <= 40 &&
+        data.endedAtIso is string && data.endedAtIso.size() >= 10 && data.endedAtIso.size() <= 40 &&
+        data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 100 &&
+        data.routeSignature is string && data.routeSignature.size() >= 3 && data.routeSignature.size() <= 120 &&
+        data.startLat is number && data.startLat >= -90 && data.startLat <= 90 &&
+        data.startLng is number && data.startLng >= -180 && data.startLng <= 180 &&
+        data.endLat is number && data.endLat >= -90 && data.endLat <= 90 &&
+        data.endLng is number && data.endLng >= -180 && data.endLng <= 180 &&
+        data.distanceMeters is int && data.distanceMeters >= 1 && data.distanceMeters <= 400000 &&
+        data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
+        data.avgSpeedKmh is number && data.avgSpeedKmh >= 0 && data.avgSpeedKmh <= 90 &&
+        data.maxSpeedKmh is number && data.maxSpeedKmh >= 0 && data.maxSpeedKmh <= 130 &&
+        data.avgPaceSecPerKm is int && data.avgPaceSecPerKm >= 0 && data.avgPaceSecPerKm <= 7200 &&
+        data.caloriesBurned is int && data.caloriesBurned >= 0 && data.caloriesBurned <= 25000 &&
+        data.estimatedPowerWatts is int && data.estimatedPowerWatts >= 0 && data.estimatedPowerWatts <= 3000 &&
+        data.bodyweightKgUsed is int && data.bodyweightKgUsed >= 30 && data.bodyweightKgUsed <= 300 &&
+        data.elevationGainM is int && data.elevationGainM >= 0 && data.elevationGainM <= 15000 &&
+        data.points is list && data.points.size() >= 2 && data.points.size() <= 120 &&
+        isValidCyclePoint(data.points[0]) &&
+        isValidCyclePoint(data.points[data.points.size() - 1]) &&
+        data.splits is list && data.splits.size() <= 50 &&
+        data.source in ['gps_live', 'gps_simulated', 'manual_route'] &&
+        data.bikeMake is string && data.bikeMake.size() >= 1 && data.bikeMake.size() <= 60 &&
+        data.bikeModel is string && data.bikeModel.size() >= 1 && data.bikeModel.size() <= 80 &&
+        isValidBikeAssumptions(data.bikeAssumptions) &&
+        (!('weather' in data) || isValidActivityWeather(data.weather)) &&
+        (!('footageClips' in data) || (
+          data.footageClips is list &&
+          data.footageClips.size() <= 8 &&
+          (data.footageClips.size() == 0 || (
+            isValidFootageClip(data.footageClips[0]) &&
+            isValidFootageClip(data.footageClips[data.footageClips.size() - 1])
+          ))
+        )) &&
+        data.notes is string && data.notes.size() >= 0 && data.notes.size() <= 240 &&
+        data.createdAt is timestamp;
+    }
+
+    // Collection 1: /admins/{adminId}
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin() && resource.data.role == 'trainer_admin';
+      allow create: if isVerifiedUser() && isValidId(adminId) && isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // Collection 2: /members/{memberId}
+    match /members/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) && (
+        resource.data.visibility == 'community' ||
+        request.auth.uid == memberId ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(memberId) && isValidMemberProfile(incoming()) &&
+        memberId == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(memberId) && isValidMemberProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (request.auth.uid == memberId && incoming().uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'goal',
+              'bio',
+              'sessionsCompleted',
+              'challengesCompleted',
+              'personalBestsCount',
+              'latestPbSummary',
+              'socialConsentGranted',
+              'socialPlatform',
+              'socialHandle',
+              'teamName',
+              'specificGoalTarget',
+              'targetDailyCalories',
+              'targetProteinGrams',
+              'targetCarbsGrams',
+              'targetFatGrams',
+              'currentWeightKg',
+              'targetWeightKg',
+              'shareBookingsWithCommunity',
+              'allowDirectMessages',
+              'shareMealsWithCommunity',
+              'shareProgressWithCommunity',
+              'updatedAt'
+            ])) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    // Collection 3: /offers/{offerId}
+    match /offers/{offerId} {
+      allow get: if isValidId(offerId) && (resource.data.active == true || isAdmin());
+      allow list: if resource.data.active == true;
+      allow create: if isVerifiedUser() && isValidId(offerId) && isValidTrainingOffer(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || offerId.matches('^seed_offer_[a-z0-9_]+$'));
+      allow update: if isVerifiedUser() && isValidId(offerId) && isValidTrainingOffer(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'pricePence', 'durationMinutes', 'maxParticipants', 'sessionFormat', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(offerId);
+    }
+
+    // Collection 4: /slots/{slotId}
+    match /slots/{slotId} {
+      allow get: if isValidId(slotId) && (resource.data.status in ['open', 'full'] || isAdmin());
+      allow list: if resource.data.status in ['open', 'full'];
+      allow create: if isVerifiedUser() && isValidId(slotId) && isValidDiarySlot(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || slotId.matches('^seed_slot_[a-z0-9_]+$')) &&
+        exists(/databases/$(database)/documents/offers/$(incoming().offerId));
+      allow update: if isVerifiedUser() && isValidId(slotId) && isValidDiarySlot(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().offerId == existing().offerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (existing().status != 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'status', 'updatedAt']) &&
+            incoming().bookedCount >= existing().bookedCount &&
+            incoming().bookedCount - existing().bookedCount <= 4) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(slotId);
+    }
+
+    // Collection 5: /bookings/{bookingId}
+    match /bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (
+        resource.data.visibility == 'community' ||
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(bookingId) && isValidBooking(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'confirmed' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/slots/$(incoming().slotId)) &&
+        getAfter(/databases/$(database)/documents/slots/$(incoming().slotId)).data.bookedCount ==
+          get(/databases/$(database)/documents/slots/$(incoming().slotId)).data.bookedCount + incoming().spotsBooked;
+      allow update: if isVerifiedUser() && isValidId(bookingId) && isValidBooking(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (existing().status != 'cancelled' &&
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['slotId', 'dateIso', 'startTime', 'status', 'sharedWithCommunity', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // Collection 6: /messages/{messageId}
+    match /messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (
+        resource.data.channel in ['general', 'running_club', 'duo_finder', 'nutrition'] ||
+        resource.data.senderId == request.auth.uid ||
+        resource.data.recipientId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.channel in ['general', 'running_club', 'duo_finder', 'nutrition'] ||
+        resource.data.senderId == request.auth.uid ||
+        resource.data.recipientId == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(messageId) && isValidCommunityMessage(incoming()) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/members/$(request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    // Collection 7: /forumPosts/{postId}
+    match /forumPosts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && (
+        resource.data.visibility == 'community' ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(postId) && isValidForumPost(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || postId.matches('^seed_post_[a-z0-9_]+$'));
+      allow update: if isVerifiedUser() && isValidId(postId) && isValidForumPost(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['rsvpCount', 'updatedAt']) &&
+            incoming().rsvpCount == existing().rsvpCount + 1) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'updatedAt']) &&
+            incoming().replyCount == existing().replyCount + 1) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(postId);
+    }
+
+    // Collection 8: /forumReplies/{replyId}
+    match /forumReplies/{replyId} {
+      allow get: if isSignedIn() && isValidId(replyId) && (
+        resource.data.visibility == 'community' ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(replyId) && isValidForumReply(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/forumPosts/$(incoming().postId)) &&
+        getAfter(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.replyCount ==
+          get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.replyCount + 1;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(replyId);
+    }
+
+    // Collection 9: /achievements/{achievementId}
+    match /achievements/{achievementId} {
+      allow get: if isSignedIn() && isValidId(achievementId) && (
+        resource.data.visibility == 'community' ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(achievementId) && isValidAchievementBadge(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || achievementId.matches('^seed_badge_[a-z0-9_]+$'));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(achievementId);
+    }
+
+    // Collection 10: /socialPosts/{socialPostId}
+    match /socialPosts/{socialPostId} {
+      allow get: if isValidId(socialPostId) && (
+        resource.data.visibility == 'community' ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(socialPostId) && isValidSocialPost(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().userConsentVerified == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (incoming().highlightType == 'Trainer Broadcast' && isAdmin()) ||
+          (incoming().highlightType == 'Recent Workout' &&
+            exists(/databases/$(database)/documents/members/$(request.auth.uid))) ||
+          (incoming().highlightType != 'Trainer Broadcast' &&
+            exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/members/$(request.auth.uid)).data.socialConsentGranted == true) ||
+          socialPostId.matches('^seed_social_[a-z0-9_]+$')
+        );
+      allow update: if isVerifiedUser() && isValidId(socialPostId) && isValidSocialPost(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+            incoming().likesCount == existing().likesCount + 1) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(socialPostId) && (
+        (isVerifiedUser() && resource.data.authorId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 11: /freeEventRsvps/{rsvpId}
+    match /freeEventRsvps/{rsvpId} {
+      allow get: if isValidId(rsvpId) && (
+        resource.data.visibility == 'community' ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(rsvpId) && isValidFreeEventRsvp(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || rsvpId.matches('^seed_parkrun_[a-z0-9_]+$'));
+      allow update: if false;
+      allow delete: if isValidId(rsvpId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 12: /workoutLogs/{workoutId}
+    match /workoutLogs/{workoutId} {
+      allow get: if isValidId(workoutId) && (
+        resource.data.visibility == 'community' ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(workoutId) && isValidWorkoutLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || workoutId.matches('^seed_workout_[a-z0-9_]+$'));
+      allow update: if false;
+      allow delete: if isValidId(workoutId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 13: /mealSchedules/{mealId}
+    match /mealSchedules/{mealId} {
+      allow get: if isValidId(mealId) && (
+        resource.data.visibility == 'community' ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(mealId) && isValidMealScheduleEntry(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || mealId.matches('^seed_meal_[a-z0-9_]+$'));
+      allow update: if false;
+      allow delete: if isValidId(mealId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 14: /progressCheckins/{checkinId}
+    match /progressCheckins/{checkinId} {
+      allow get: if isValidId(checkinId) && (
+        resource.data.visibility == 'community' ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.visibility == 'community';
+      allow create: if isVerifiedUser() && isValidId(checkinId) && isValidFitnessProgressEntry(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (exists(/databases/$(database)/documents/members/$(request.auth.uid)) || checkinId.matches('^seed_progress_[a-z0-9_]+$'));
+      allow update: if false;
+      allow delete: if isValidId(checkinId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 15: /workoutTemplates/{templateId}
+    match /workoutTemplates/{templateId} {
+      allow get: if isSignedIn() && isValidId(templateId) && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(templateId) && isValidWorkoutTemplate(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(templateId) && isValidWorkoutTemplate(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          existing().userId == request.auth.uid ||
+          isAdmin()
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'focusCategory',
+          'description',
+          'isRecurring',
+          'recurringScheduleLabel',
+          'usageCount',
+          'lastUsedDateIso',
+          'exercises',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(templateId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 16: /runLogs/{runId}
+    match /runLogs/{runId} {
+      allow get: if isSignedIn() && isValidId(runId) && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(runId) && isValidRunLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(runId) && isValidRunLog(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          existing().userId == request.auth.uid ||
+          isAdmin()
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['routeName', 'notes', 'footageClips']);
+      allow delete: if isValidId(runId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Collection 17: /cycleLogs/{cycleId}
+    match /cycleLogs/{cycleId} {
+      allow get: if isSignedIn() && isValidId(cycleId) && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(cycleId) && isValidCycleLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(cycleId) && isValidCycleLog(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().activityType == existing().activityType && (
+          existing().userId == request.auth.uid ||
+          isAdmin()
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'routeName',
+          'notes',
+          'bikeMake',
+          'bikeModel',
+          'bikeAssumptions',
+          'footageClips'
+        ]);
+      allow delete: if isValidId(cycleId) && (
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+  }
+}

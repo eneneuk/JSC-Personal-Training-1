@@ -1,0 +1,846 @@
+@import "tailwindcss";
+
+@theme {
+  /* Pure Crisp White Canvas */
+  --color-white: #ffffff;
+  --color-black: #090806;
+
+  /* Primary Brand Accent: JSC PT & Performance Metallic Gold & Burnished Bronze */
+  --color-amber-50: #fffbeb;
+  --color-amber-100: #fef3c7;
+  --color-amber-200: #fde68a;
+  --color-amber-300: #fcd34d;
+  --color-amber-400: #fbbf24;
+  --color-amber-500: #d4af37;
+  --color-amber-600: #b48608;
+  --color-amber-700: #8c6505;
+  --color-amber-800: #6b4c04;
+  --color-amber-900: #452e02;
+  --color-amber-950: #261801;
+
+  --color-yellow-50: #fefce8;
+  --color-yellow-100: #fef9c3;
+  --color-yellow-200: #fde047;
+  --color-yellow-300: #facc15;
+  --color-yellow-400: #eab308;
+  --color-yellow-500: #ca8a04;
+  --color-yellow-600: #a16207;
+  --color-yellow-700: #854d0e;
+  --color-yellow-800: #713f12;
+  --color-yellow-900: #422006;
+  --color-yellow-950: #211003;
+
+  --color-rose-50: #fffdf5;
+  --color-rose-100: #fef3c7;
+  --color-rose-200: #fde68a;
+  --color-rose-300: #fcd34d;
+  --color-rose-400: #fbbf24;
+  --color-rose-500: #d4af37;
+  --color-rose-600: #b48608;
+  --color-rose-700: #8c6505;
+  --color-rose-800: #6b4c04;
+  --color-rose-900: #452e02;
+  --color-rose-950: #241602;
+
+  /* Secondary Brand Accent: Championship Gold & Obsidian Contrast */
+  --color-emerald-50: #fefce8;
+  --color-emerald-100: #fef3c7;
+  --color-emerald-200: #fde68a;
+  --color-emerald-300: #facc15;
+  --color-emerald-400: #fbbf24;
+  --color-emerald-500: #c59b27;
+  --color-emerald-600: #9a7411;
+  --color-emerald-700: #78580a;
+  --color-emerald-800: #594007;
+  --color-emerald-900: #3b2a04;
+  --color-emerald-950: #1f1502;
+
+  /* Obsidian Black & Gold Trim for Interactive Tabs, Headers & Badges */
+  --color-indigo-50: #fcf9f0;
+  --color-indigo-100: #f6ecd3;
+  --color-indigo-200: #ead49c;
+  --color-indigo-300: #fcd34d;
+  --color-indigo-400: #fbbf24;
+  --color-indigo-500: #b48608;
+  --color-indigo-600: #1c1915;
+  --color-indigo-700: #14110e;
+  --color-indigo-800: #0f0d0a;
+  --color-indigo-900: #0c0a08;
+  --color-indigo-950: #080705;
+
+  --color-blue-50: #fcf9f0;
+  --color-blue-100: #f6ecd3;
+  --color-blue-200: #ead49c;
+  --color-blue-300: #fcd34d;
+  --color-blue-400: #fbbf24;
+  --color-blue-500: #c59b27;
+  --color-blue-600: #9a7411;
+  --color-blue-700: #78580a;
+  --color-blue-800: #4d3806;
+  --color-blue-900: #2e2103;
+  --color-blue-950: #171001;
+
+  --color-sky-50: #fcfaf2;
+  --color-sky-100: #f7eed6;
+  --color-sky-200: #ebd8a4;
+  --color-sky-300: #fcd34d;
+  --color-sky-400: #fbbf24;
+  --color-sky-500: #d4af37;
+  --color-sky-600: #a1780c;
+  --color-sky-700: #7c5b08;
+  --color-sky-800: #594105;
+  --color-sky-900: #382803;
+  --color-sky-950: #1c1401;
+
+  --color-violet-50: #fcf9f0;
+  --color-violet-100: #f6ecd3;
+  --color-violet-200: #ead49c;
+  --color-violet-300: #fcd34d;
+  --color-violet-400: #fbbf24;
+  --color-violet-500: #b48608;
+  --color-violet-600: #1c1915;
+  --color-violet-700: #14110e;
+  --color-violet-800: #0f0d0a;
+  --color-violet-900: #0c0a08;
+  --color-violet-950: #080705;
+
+  --color-purple-50: #fcf9f0;
+  --color-purple-100: #f6ecd3;
+  --color-purple-200: #ead49c;
+  --color-purple-300: #fcd34d;
+  --color-purple-400: #fbbf24;
+  --color-purple-500: #b48608;
+  --color-purple-600: #1c1915;
+  --color-purple-700: #14110e;
+  --color-purple-800: #0f0d0a;
+  --color-purple-900: #0c0a08;
+  --color-purple-950: #080705;
+
+  /* Warm Ivory & Deep Obsidian Black Neutral Scale (matching JSC Logo Black & Gold) */
+  --color-slate-50: #fcfbf8;
+  --color-slate-100: #f6f3eb;
+  --color-slate-200: #e6dfd1;
+  --color-slate-300: #d4c8b2;
+  --color-slate-400: #9c8f79;
+  --color-slate-500: #6b6150;
+  --color-slate-600: #4a4236;
+  --color-slate-700: #2e2921;
+  --color-slate-800: #1f1b16;
+  --color-slate-900: #12100d;
+  --color-slate-950: #090806;
+}
+
+@layer base {
+  :root {
+    --font-display: 'Oswald', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --site-header-offset: 9.5rem;
+  }
+
+  @media (max-width: 767px) {
+    :root {
+      --site-header-offset: 1rem;
+    }
+  }
+
+  html {
+    scroll-padding-top: var(--site-header-offset, 9.5rem);
+    overflow-x: hidden;
+    max-width: 100vw;
+    background-color: #ffffff;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #ffffff;
+    color: #12100d;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    max-width: 100vw;
+  }
+
+  section[id],
+  div[id],
+  article[id],
+  main[id] {
+    scroll-margin-top: var(--site-header-offset, 9.5rem);
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono, .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes discreetGoalPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 1px 3px 0 rgba(217, 119, 6, 0.25), 0 0 0 0 rgba(217, 119, 6, 0);
+  }
+  50% {
+    transform: scale(1.025);
+    box-shadow: 0 4px 14px -2px rgba(217, 119, 6, 0.45), 0 0 0 5px rgba(245, 158, 11, 0.16);
+  }
+}
+
+@keyframes sectionRevealFade {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-discreet-pulse {
+  animation: discreetGoalPulse 3.6s ease-in-out infinite;
+}
+
+.animate-discreet-pulse:hover {
+  animation-play-state: paused;
+}
+
+@keyframes slowMacroPromptPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 2px 10px -2px rgba(217, 119, 6, 0.25), 0 0 0 0 rgba(217, 119, 6, 0);
+  }
+  50% {
+    transform: scale(1.007);
+    box-shadow: 0 10px 28px -4px rgba(217, 119, 6, 0.48), 0 0 0 6px rgba(245, 158, 11, 0.22);
+  }
+}
+
+.animate-slow-macro-pulse {
+  animation: slowMacroPromptPulse 3.2s ease-in-out infinite;
+}
+
+.animate-slow-macro-pulse:hover {
+  animation-play-state: paused;
+}
+
+@keyframes slowLeadAlertPulse {
+  0%, 100% {
+    transform: scale(1);
+    background-color: rgba(255, 251, 235, 0.85);
+    border-color: rgb(217, 119, 6);
+    box-shadow: 0 2px 10px -2px rgba(217, 119, 6, 0.22), 0 0 0 0 rgba(217, 119, 6, 0);
+  }
+  50% {
+    transform: scale(1.008);
+    background-color: rgba(254, 243, 199, 0.96);
+    border-color: rgb(180, 83, 9);
+    box-shadow: 0 10px 28px -4px rgba(180, 83, 9, 0.45), 0 0 0 6px rgba(245, 158, 11, 0.22);
+  }
+}
+
+.animate-slow-lead-alert-pulse {
+  animation: slowLeadAlertPulse 3s ease-in-out infinite;
+}
+
+.animate-slow-lead-alert-pulse:hover {
+  animation-play-state: paused;
+}
+
+.animate-section-reveal {
+  animation: sectionRevealFade 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes summaryCardFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-summary-header-enter {
+  animation: summaryCardFadeSlideIn 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0ms both;
+  will-change: opacity, transform;
+}
+
+.animate-summary-card-1 {
+  animation: summaryCardFadeSlideIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+  will-change: opacity, transform;
+}
+
+.animate-summary-card-2 {
+  animation: summaryCardFadeSlideIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) 150ms both;
+  will-change: opacity, transform;
+}
+
+.animate-summary-card-3 {
+  animation: summaryCardFadeSlideIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) 230ms both;
+  will-change: opacity, transform;
+}
+
+@keyframes runLogComparisonFadeSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.run-log-comparison-card {
+  animation: runLogComparisonFadeSlideIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    opacity 240ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    box-shadow 200ms ease;
+  will-change: transform;
+  contain: content;
+}
+
+.run-log-comparison-card:nth-child(1) {
+  animation-delay: 0ms;
+}
+
+.run-log-comparison-card:nth-child(2) {
+  animation-delay: 45ms;
+}
+
+.run-log-comparison-card:nth-child(3) {
+  animation-delay: 90ms;
+}
+
+.run-log-comparison-card:nth-child(4) {
+  animation-delay: 135ms;
+}
+
+.run-log-comparison-card:nth-child(5) {
+  animation-delay: 180ms;
+}
+
+.run-log-comparison-card:nth-child(6) {
+  animation-delay: 225ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-section-reveal,
+  .animate-summary-header-enter,
+  .animate-summary-card-1,
+  .animate-summary-card-2,
+  .animate-summary-card-3,
+  .run-log-comparison-card {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    transition: none;
+    will-change: auto;
+  }
+}
+
+.macro-progress-fill {
+  transition-property: width, background-color;
+  transition-duration: 800ms, 350ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1), ease-out;
+  will-change: width;
+}
+
+.macro-liquid-fill {
+  transition-property: height, background-color;
+  transition-duration: 800ms, 350ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1), ease-out;
+  will-change: height;
+}
+
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  -webkit-appearance: none;
+  background-color: #ffffff;
+  background-image: none;
+  border: 1px solid #747775;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: 'Plus Jakarta Sans', 'Roboto', arial, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  height: 40px;
+  letter-spacing: 0.25px;
+  outline: none;
+  overflow: hidden;
+  padding: 0 12px;
+  position: relative;
+  text-align: center;
+  transition: background-color 0.218s, border-color 0.218s, box-shadow 0.218s;
+  vertical-align: middle;
+  white-space: nowrap;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.gsi-material-button.w-full {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.gsi-material-button .gsi-material-button-icon {
+  height: 18px;
+  margin-right: 8px;
+  min-width: 18px;
+  width: 18px;
+  flex-shrink: 0;
+}
+
+.gsi-material-button .gsi-material-button-content-wrapper {
+  align-items: center;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  height: 100%;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.gsi-material-button .gsi-material-button-contents {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+}
+
+.gsi-material-button .gsi-material-button-state {
+  transition: opacity 0.218s;
+  bottom: 0;
+  left: 0;
+  opacity: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+
+.gsi-material-button:not(:disabled):hover {
+  box-shadow: 0 1px 2px 0 rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15);
+  background-color: #f8fafc;
+}
+
+/* ============================================================================
+   Navigation Active Page Link Highlight (Light & Dark Mode)
+   ============================================================================ */
+.top-nav-link-active {
+  background-color: #fef3c7 !important;
+  color: #92400e !important;
+  border: 1.5px solid #f59e0b !important;
+  font-weight: 800 !important;
+  box-shadow: 0 1px 3px rgba(217, 119, 6, 0.2);
+}
+
+html.dark .top-nav-link-active {
+  background-color: rgba(251, 191, 36, 0.22) !important;
+  color: #fbbf24 !important;
+  border: 1.5px solid #fbbf24 !important;
+  font-weight: 800 !important;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.28);
+}
+
+/* ============================================================================
+   High-Contrast Dark Mode Theme (html.dark) — Pure Black (#000000) Logo Match
+   ============================================================================ */
+html.dark {
+  color-scheme: dark;
+  background-color: #000000;
+}
+
+html.dark body,
+html.dark #root,
+html.dark main {
+  background-color: #000000 !important;
+  color: #f8f5ee;
+}
+
+/* Pure Black Surface & Container Overrides to Match Logo Background (#000000) */
+html.dark #site-sticky-header,
+html.dark footer,
+html.dark .bg-white {
+  background-color: #000000 !important;
+  color: #f8f5ee;
+}
+
+html.dark .bg-white\/95,
+html.dark .bg-white\/90,
+html.dark .bg-white\/85,
+html.dark .bg-white\/80,
+html.dark .bg-white\/70,
+html.dark .bg-white\/60 {
+  background-color: rgba(12, 10, 7, 0.97) !important;
+}
+
+html.dark .bg-slate-50 {
+  background-color: #070604 !important;
+}
+
+html.dark .bg-slate-50\/95,
+html.dark .bg-slate-50\/90,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/50,
+html.dark .bg-slate-50\/40,
+html.dark .bg-slate-50\/30 {
+  background-color: #14110b !important;
+}
+
+html.dark div.bg-slate-900,
+html.dark section.bg-slate-900,
+html.dark header.bg-slate-900,
+html.dark div.bg-slate-950,
+html.dark section.bg-slate-950 {
+  background-color: #000000 !important;
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/90,
+html.dark .bg-slate-100\/80,
+html.dark .bg-slate-100\/70 {
+  background-color: #17140d !important;
+}
+
+html.dark .bg-slate-200,
+html.dark .bg-slate-200\/80 {
+  background-color: #241f15 !important;
+}
+
+/* Tinted Surface Cards in Dark Mode (Gold & Warm Charcoal) */
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/90,
+html.dark .bg-amber-50\/80,
+html.dark .bg-amber-50\/70,
+html.dark .bg-amber-50\/60,
+html.dark .bg-amber-50\/50,
+html.dark .bg-amber-50\/40,
+html.dark .bg-amber-50\/30 {
+  background-color: rgba(212, 175, 55, 0.14) !important;
+}
+
+html.dark .bg-amber-100 {
+  background-color: rgba(212, 175, 55, 0.24) !important;
+}
+
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/90,
+html.dark .bg-emerald-50\/80,
+html.dark .bg-emerald-50\/70,
+html.dark .bg-emerald-50\/60,
+html.dark .bg-emerald-50\/50,
+html.dark .bg-emerald-50\/40,
+html.dark .bg-emerald-50\/30,
+html.dark .bg-green-50,
+html.dark .bg-teal-50 {
+  background-color: rgba(212, 175, 55, 0.15) !important;
+}
+
+html.dark .bg-emerald-100,
+html.dark .bg-green-100,
+html.dark .bg-teal-100 {
+  background-color: rgba(212, 175, 55, 0.24) !important;
+}
+
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/90,
+html.dark .bg-rose-50\/80,
+html.dark .bg-rose-50\/70,
+html.dark .bg-rose-50\/60,
+html.dark .bg-rose-50\/50,
+html.dark .bg-rose-50\/40 {
+  background-color: rgba(212, 175, 55, 0.16) !important;
+}
+
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/90,
+html.dark .bg-indigo-50\/70,
+html.dark .bg-indigo-50\/50 {
+  background-color: rgba(212, 175, 55, 0.15) !important;
+}
+
+/* Selected Day & Selected Timeslot Cards (.bg-indigo-600 / .bg-rose-600) in Dark Mode */
+html.dark .bg-indigo-600,
+html.dark .bg-indigo-700 {
+  background-color: #2b2310 !important;
+  border-color: #fbbf24 !important;
+  color: #ffffff !important;
+}
+
+html.dark .border-indigo-600,
+html.dark .border-indigo-500,
+html.dark .border-indigo-400 {
+  border-color: #fbbf24 !important;
+}
+
+/* Dedicated High-Contrast Individual Timeslots in Dark Mode */
+html.dark .timeslot-card-open {
+  background-color: #16130c !important;
+  border-color: #c59b27 !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+html.dark .timeslot-card-open:hover {
+  background-color: #241e12 !important;
+  border-color: #fbbf24 !important;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.3);
+}
+
+html.dark .timeslot-card-picked {
+  background-color: #362b10 !important;
+  border-color: #fbbf24 !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.45) !important;
+}
+
+html.dark .timeslot-card-closed {
+  background-color: #0d0b08 !important;
+  border-color: #2e271a !important;
+  color: #8c7f67 !important;
+}
+
+html.dark .timeslot-repeat-btn {
+  background-color: #1c180f !important;
+  border: 1px solid rgba(212, 175, 55, 0.55) !important;
+  color: #f3d98b !important;
+}
+
+html.dark .timeslot-repeat-btn:hover {
+  background-color: #fbbf24 !important;
+  border-color: #fde68a !important;
+  color: #000000 !important;
+}
+
+/* High-Contrast Typography in Dark Mode */
+html.dark .text-slate-950,
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #ffffff !important;
+}
+
+html.dark .text-slate-700 {
+  color: #f0eadc !important;
+}
+
+html.dark .text-slate-600 {
+  color: #dfd5c0 !important;
+}
+
+html.dark .text-slate-500 {
+  color: #c7bba2 !important;
+}
+
+html.dark .text-slate-400 {
+  color: #afa186 !important;
+}
+
+html.dark .text-amber-950,
+html.dark .text-amber-900,
+html.dark .text-amber-800,
+html.dark .text-amber-700,
+html.dark .text-amber-600 {
+  color: #fbbf24 !important;
+}
+
+/* ALL Green / Emerald / Teal / Lime Writing -> GOLD in Dark Mode */
+html.dark .text-emerald-950,
+html.dark .text-emerald-900,
+html.dark .text-emerald-800,
+html.dark .text-emerald-700,
+html.dark .text-emerald-600,
+html.dark .text-emerald-500,
+html.dark .text-emerald-400,
+html.dark .text-emerald-300,
+html.dark .text-emerald-200,
+html.dark .text-emerald-100,
+html.dark .text-emerald-50,
+html.dark .text-green-950,
+html.dark .text-green-900,
+html.dark .text-green-800,
+html.dark .text-green-700,
+html.dark .text-green-600,
+html.dark .text-green-500,
+html.dark .text-green-400,
+html.dark .text-green-300,
+html.dark .text-green-200,
+html.dark .text-teal-950,
+html.dark .text-teal-900,
+html.dark .text-teal-800,
+html.dark .text-teal-700,
+html.dark .text-teal-600,
+html.dark .text-teal-500,
+html.dark .text-teal-400,
+html.dark .text-teal-300,
+html.dark .text-lime-900,
+html.dark .text-lime-800,
+html.dark .text-lime-700,
+html.dark .text-lime-600,
+html.dark .text-lime-500,
+html.dark .text-lime-400 {
+  color: #fbbf24 !important;
+}
+
+/* SVG Chart Green Text Labels -> Gold in Dark Mode */
+html.dark svg text[fill='#047857'],
+html.dark svg text[fill='#059669'],
+html.dark svg text[fill='#10b981'],
+html.dark svg tspan[fill='#047857'],
+html.dark svg tspan[fill='#059669'],
+html.dark svg tspan[fill='#10b981'] {
+  fill: #fbbf24 !important;
+}
+
+html.dark .text-rose-950,
+html.dark .text-rose-900,
+html.dark .text-rose-800,
+html.dark .text-rose-700,
+html.dark .text-rose-600 {
+  color: #f3d98b !important;
+}
+
+html.dark .text-indigo-950,
+html.dark .text-indigo-900,
+html.dark .text-indigo-800,
+html.dark .text-indigo-700,
+html.dark .text-indigo-600,
+html.dark .text-indigo-300,
+html.dark .text-indigo-200,
+html.dark .text-indigo-100 {
+  color: #f7d97e !important;
+}
+
+/* Borders & Dividers in Dark Mode — High-Contrast Gold-Bronze Outline */
+html.dark .border-slate-100 {
+  border-color: #2e271a !important;
+}
+
+html.dark .border-slate-200,
+html.dark .border-slate-300,
+html.dark .border-slate-400 {
+  border-color: #4a3e28 !important;
+}
+
+html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #362d1d !important;
+}
+
+html.dark .border-amber-100,
+html.dark .border-amber-200,
+html.dark .border-amber-300,
+html.dark .border-amber-400 {
+  border-color: rgba(251, 191, 36, 0.55) !important;
+}
+
+html.dark .border-emerald-100,
+html.dark .border-emerald-200,
+html.dark .border-emerald-300,
+html.dark .border-emerald-400,
+html.dark .border-emerald-500,
+html.dark .border-emerald-600,
+html.dark .border-emerald-700,
+html.dark .border-green-200,
+html.dark .border-teal-200 {
+  border-color: rgba(251, 191, 36, 0.55) !important;
+}
+
+html.dark .border-rose-100,
+html.dark .border-rose-200,
+html.dark .border-rose-300 {
+  border-color: rgba(212, 175, 55, 0.5) !important;
+}
+
+/* Interactive Elements: Inputs, Selects, Textareas */
+html.dark input:not([type='checkbox']):not([type='radio']):not([type='range']),
+html.dark select,
+html.dark textarea {
+  background-color: #0d0b08 !important;
+  color: #ffffff !important;
+  border-color: #52452d !important;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #a8997e !important;
+}
+
+html.dark input:focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  border-color: #fbbf24 !important;
+  outline-color: #fbbf24 !important;
+}
+
+/* High-Contrast Interactive Buttons & Links */
+html.dark button.bg-slate-900,
+html.dark a.bg-slate-900,
+html.dark button.bg-slate-950,
+html.dark a.bg-slate-950 {
+  background-color: #e8c565 !important;
+  color: #000000 !important;
+  border-color: #f3dc8a !important;
+}
+
+html.dark button.bg-slate-900:hover,
+html.dark a.bg-slate-900:hover,
+html.dark button.bg-slate-950:hover,
+html.dark a.bg-slate-950:hover {
+  background-color: #f3dc8a !important;
+  color: #000000 !important;
+}
+
+html.dark button.bg-slate-900 .text-amber-300,
+html.dark a.bg-slate-900 .text-amber-300,
+html.dark button.bg-slate-900 .text-amber-400,
+html.dark a.bg-slate-900 .text-amber-400,
+html.dark button.bg-slate-900 .text-rose-400 {
+  color: #000000 !important;
+}
+
+/* Ensure Solid Gold/Emerald/Amber Pill Badges & Buttons Keep High-Contrast Dark Text */
+html.dark .bg-amber-400.text-slate-950,
+html.dark .bg-amber-300.text-slate-950,
+html.dark .bg-emerald-500.text-slate-950,
+html.dark .bg-emerald-400.text-slate-950,
+html.dark .bg-emerald-200.text-emerald-950 {
+  background-color: #fbbf24 !important;
+  color: #000000 !important;
+}
+
+/* Seamless Pure-Black Logo Blending in Dark Mode */
+html.dark img[alt='JSC PT & Performance'] {
+  background-color: #000000 !important;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* Google Sign-In Material Button in Dark Mode */
+html.dark .gsi-material-button {
+  background-color: #0a0907;
+  border-color: #4a402e;
+  color: #ffffff;
+}
+
+html.dark .gsi-material-button:not(:disabled):hover {
+  background-color: #17140f;
+}
+
+

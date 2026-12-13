@@ -1,0 +1,6 @@
+{
+  "name": "Collett Personal Training",
+  "description": "Community-driven personal training platform for strength training, weight loss nutrition groups, duo sessions, and running clubs with interactive diary booking, client messaging, and trainer admin controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
