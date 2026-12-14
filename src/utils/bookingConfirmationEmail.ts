@@ -28,7 +28,7 @@ export interface SentBookingEmailRecord extends BookingConfirmationEmailPayload 
 const SENDER_EMAIL_STORAGE_KEY = 'jsc_booking_sender_email_config_v2';
 const SENT_EMAILS_LOG_STORAGE_KEY = 'jsc_booking_confirmation_emails_log_v1';
 
-export const DEFAULT_JSC_SENDER_EMAIL = 'jsc.pt.performance@gmail.com';
+export const DEFAULT_JSC_SENDER_EMAIL = 'admin@jscpersonaltraining.co.uk';
 export const DEFAULT_JSC_SENDER_NAME = 'JSC Personal Training';
 
 export interface BookingSenderEmailConfig {
@@ -43,7 +43,11 @@ export interface BookingSenderEmailConfig {
  */
 export function sanitizeJscSenderEmail(candidateEmail?: string | null): string {
   const trimmed = (candidateEmail || '').trim();
-  if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.toLowerCase() === 'jsc.pt.performance@gmail.com' ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
+  ) {
     return DEFAULT_JSC_SENDER_EMAIL;
   }
   return trimmed;

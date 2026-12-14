@@ -13951,7 +13951,7 @@ export default function App() {
                                     className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                                   >
                                     <Mail className="w-3.5 h-3.5" />
-                                    <span>Open in Admin Gmail Plugin ({ADMIN_EMAIL})</span>
+                                    <span>Open in Admin Email Hub (admin@jscpersonaltraining.co.uk)</span>
                                   </button>
                                   <a
                                     href={mailtoHref}
@@ -14025,7 +14025,7 @@ export default function App() {
                 }`}
               >
                 <Mail className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Google Sync</span>
+                <span className="truncate">Email</span>
               </button>
 
               <button

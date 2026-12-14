@@ -1525,7 +1525,7 @@ export async function requestNewClientRegistrationEmail(
   let firebaseEmailSent = false;
   let serverSenderEmail: string | undefined;
 
-  // 1. Create single-use verification token & dispatch branded password-setup email from jsc.pt.performance@gmail.com or Admin Panel synced Google account
+  // 1. Create single-use verification token & dispatch branded password-setup email from admin@jscpersonaltraining.co.uk
   const serverResp = await fetch('/api/auth/register-request', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1547,9 +1547,9 @@ export async function requestNewClientRegistrationEmail(
     throw new Error(serverData.error || 'Unable to start registration right now. Please try again.');
   }
   serverEmailSent = Boolean(serverData.deliveredViaServer);
-  serverSenderEmail = serverData.senderEmail || ADMIN_EMAIL;
+  serverSenderEmail = serverData.senderEmail || 'admin@jscpersonaltraining.co.uk';
 
-  // 2. Only fall back to Firebase native Email Link if the primary jsc.pt.performance@gmail.com / synced Google sender did not deliver
+  // 2. Only fall back to Firebase native Email Link if the primary admin@jscpersonaltraining.co.uk SMTP sender did not deliver
   if (!serverEmailSent && typeof window !== 'undefined') {
     try {
       window.sessionStorage.setItem(
@@ -1590,7 +1590,7 @@ export async function requestNewClientRegistrationEmail(
       ? `We have sent a password-setup verification email from ${serverSenderEmail} to ${email}. Open the email and click the secure link to enter your desired password twice and complete registration.`
       : firebaseEmailSent
         ? `We have sent a verification email to ${email}. Open the email and click the secure link to enter your desired password twice and complete registration.`
-        : `Registration request recorded for ${email}, but automated email sending is not active yet. Sign in with Google (${ADMIN_EMAIL}) in the Admin Panel's Gmail section and activate Automated Registration Emails, or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets.`,
+        : `Registration request recorded for ${email}, but automated email sending is not active yet. Add ADMIN_EMAIL_PASSWORD for admin@jscpersonaltraining.co.uk in Settings → Secrets or your hosting Environment Variables.`,
   };
 }
 
@@ -1839,7 +1839,7 @@ export async function requestForgotPasswordEmail(
   let firebaseEmailSent = false;
   let serverSenderEmail: string | undefined;
 
-  // 1. Request server-side reset email from jsc.pt.performance@gmail.com or Admin Panel synced Google account (returns neutral anti-enumeration response)
+  // 1. Request server-side reset email from admin@jscpersonaltraining.co.uk (returns neutral anti-enumeration response)
   try {
     const resp = await fetch('/api/auth/forgot-password', {
       method: 'POST',
@@ -1852,7 +1852,7 @@ export async function requestForgotPasswordEmail(
         senderEmail?: string;
       };
       serverEmailSent = Boolean(data.deliveredViaServer);
-      serverSenderEmail = data.senderEmail || ADMIN_EMAIL;
+      serverSenderEmail = data.senderEmail || 'admin@jscpersonaltraining.co.uk';
     }
   } catch {
     serverEmailSent = false;
@@ -1894,10 +1894,10 @@ export async function requestForgotPasswordEmail(
     senderEmail: serverSenderEmail,
     needsEmailProviderSetup: !emailSent,
     message: serverEmailSent
-      ? `If an account exists for ${email}, we have sent a password reset email from ${serverSenderEmail || ADMIN_EMAIL}. Please check your inbox and spam folder to reset your password.`
+      ? `If an account exists for ${email}, we have sent a password reset email from ${serverSenderEmail || 'admin@jscpersonaltraining.co.uk'}. Please check your inbox and spam folder to reset your password.`
       : firebaseEmailSent
         ? `If an account exists for ${email}, we have sent a password reset email. Please check your inbox and spam folder to reset your password.`
-        : `Password reset requested for ${email}, but automated email delivery is not connected yet. Connect ${ADMIN_EMAIL} in the Admin Panel's Gmail section and activate Automated Registration Emails, or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets.`,
+        : `Password reset requested for ${email}, but automated email delivery is not connected yet. Add ADMIN_EMAIL_PASSWORD for admin@jscpersonaltraining.co.uk in Settings → Secrets or your hosting Environment Variables.`,
   };
 }
 

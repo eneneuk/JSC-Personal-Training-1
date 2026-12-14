@@ -2,13 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AlertTriangle,
-  Calendar,
   Check,
   CheckCircle2,
   Inbox,
   KeyRound,
   Mail,
-  Plus,
   RefreshCw,
   Reply,
   Search,
@@ -16,24 +14,18 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { Booking, DiarySlot, MemberProfile } from '../types';
-import {
-  ADMIN_EMAIL,
-  getAccessToken,
-  getAdminApiAuthToken,
-  googleSignIn,
-  initAuth,
-  subscribeAccessToken,
-  syncAdminGmailBridgeToServer,
-} from '../firebase';
+import { ADMIN_EMAIL, getAdminApiAuthToken } from '../firebase';
 
 import { GoogleCalendarSyncPanel } from './GoogleCalendarSyncPanel';
 import { formatDateTimeDdMmYyyy } from '../utils/dateFormat';
 
-const ACTIVE_GMAIL_EMAIL = ADMIN_EMAIL;
+const SYSTEM_OUTBOUND_EMAIL = 'admin@jscpersonaltraining.co.uk';
+const SYSTEM_MAIL_HOST = 'gukm1092.siteground.biz';
+const SYSTEM_SMTP_PORT = 465;
+const SYSTEM_IMAP_PORT = 993;
 
 interface AdminGmailAndCalendarConsoleProps {
   currentUser: User | null;
@@ -43,7 +35,7 @@ interface AdminGmailAndCalendarConsoleProps {
   onGoogleSignedIn?: (user: User) => void;
 }
 
-interface GmailMessageSummary {
+interface MailboxMessageSummary {
   id: string;
   threadId: string;
   subject: string;
@@ -57,31 +49,22 @@ interface GmailMessageSummary {
   labelIds: string[];
 }
 
-interface GmailMimePart {
-  mimeType?: string;
-  body?: {
-    data?: string;
-  };
-  parts?: GmailMimePart[];
-}
-
-interface GmailApiMessageDetail {
+interface ServerImapMessageDetail {
   id: string;
-  threadId: string;
-  labelIds?: string[];
+  mailboxPath?: string;
+  uid?: number;
+  threadId?: string;
+  subject?: string;
+  from?: string;
+  to?: string;
+  rawDateIso?: string;
   snippet?: string;
-  internalDate?: string;
-  payload?: {
-    headers?: Array<{ name?: string; value?: string }>;
-    mimeType?: string;
-    body?: {
-      data?: string;
-    };
-    parts?: GmailMimePart[];
-  };
+  bodyText?: string;
+  isUnread?: boolean;
+  labelIds?: string[];
 }
 
-type PendingGmailConfirmation =
+type PendingEmailConfirmation =
   | {
       type: 'send_email';
       to: string;
@@ -91,11 +74,7 @@ type PendingGmailConfirmation =
     }
   | {
       type: 'trash_email';
-      message: GmailMessageSummary;
-    }
-  | {
-      type: 'activate_registration_relay';
-      email: string;
+      message: MailboxMessageSummary;
     }
   | {
       type: 'send_test_registration_email';
@@ -103,16 +82,23 @@ type PendingGmailConfirmation =
       from: string;
     };
 
-interface RegistrationRelayStatus {
+interface EmailRelayStatus {
   connected: boolean;
   permanentMode: boolean;
   emailAddress: string | null;
   linkedAtIso: string | null;
-  expiresInMinutes: number;
   envEmailConfigured: boolean;
+  imapConfigured: boolean;
   smtpVerified: boolean | null;
   smtpVerifiedAtIso: string | null;
   smtpError: string | null;
+  imapVerified: boolean | null;
+  imapVerifiedAtIso: string | null;
+  imapError: string | null;
+  smtpHost: string;
+  smtpPort: number;
+  imapHost: string;
+  imapPort: number;
   serverEmailConfigured: boolean;
   activeSenderEmail: string;
   defaultSenderEmail: string;
@@ -139,114 +125,26 @@ const QUICK_EMAIL_TEMPLATES = [
   },
 ];
 
-function decodeBase64UrlUtf8(base64Url: string): string {
-  try {
-    const normalized = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const padLength = (4 - (normalized.length % 4)) % 4;
-    const padded = normalized + '='.repeat(padLength);
-    const binary = window.atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return new TextDecoder('utf-8').decode(bytes);
-  } catch {
-    return '';
-  }
-}
-
-function encodeBase64UrlUtf8(rawString: string): string {
-  const bytes = new TextEncoder().encode(rawString);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return window
-    .btoa(binary)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-}
-
-function stripHtmlTags(html: string): string {
-  if (!html) return '';
-  return html
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-function extractPlainTextFromPayload(payload?: GmailApiMessageDetail['payload']): string {
-  if (!payload) return '';
-  if (payload.mimeType === 'text/plain' && payload.body?.data) {
-    return decodeBase64UrlUtf8(payload.body.data);
-  }
-
-  const findPart = (parts?: GmailMimePart[], targetMime = 'text/plain'): string => {
-    if (!parts) return '';
-    for (const part of parts) {
-      if (part.mimeType === targetMime && part.body?.data) {
-        return decodeBase64UrlUtf8(part.body.data);
-      }
-      if (part.parts && part.parts.length > 0) {
-        const nested = findPart(part.parts, targetMime);
-        if (nested) return nested;
-      }
-    }
-    return '';
-  };
-
-  const plainFromParts = findPart(payload.parts, 'text/plain');
-  if (plainFromParts) return plainFromParts;
-
-  const htmlFromParts = findPart(payload.parts, 'text/html');
-  if (htmlFromParts) return stripHtmlTags(htmlFromParts);
-
-  if (payload.body?.data) {
-    const raw = decodeBase64UrlUtf8(payload.body.data);
-    return payload.mimeType === 'text/html' ? stripHtmlTags(raw) : raw;
-  }
-
-  return '';
-}
-
-function parseGmailMessageDetail(detail: GmailApiMessageDetail): GmailMessageSummary {
-  const headers = detail.payload?.headers || [];
-  const getHeader = (name: string): string => {
-    const match = headers.find((h) => h.name?.toLowerCase() === name.toLowerCase());
-    return match?.value || '';
-  };
-
-  const subject = getHeader('Subject') || '(No Subject)';
-  const from = getHeader('From') || 'Unknown Sender';
-  const to = getHeader('To') || ACTIVE_GMAIL_EMAIL;
-  const dateHeader = getHeader('Date');
-  const timestampMs = detail.internalDate ? Number(detail.internalDate) : Date.parse(dateHeader);
-  const validDate =
-    Number.isFinite(timestampMs) && timestampMs > 0 ? new Date(timestampMs) : new Date();
-  const dateFormatted = formatDateTimeDdMmYyyy(validDate);
-  const bodyText = extractPlainTextFromPayload(detail.payload) || detail.snippet || '';
-  const labelIds = detail.labelIds || [];
+function mapServerMessageToSummary(
+  detail: ServerImapMessageDetail,
+  fallbackMailbox: string
+): MailboxMessageSummary {
+  const rawDate = detail.rawDateIso ? new Date(detail.rawDateIso) : new Date();
+  const validDate = Number.isFinite(rawDate.getTime()) ? rawDate : new Date();
+  const bodyText = (detail.bodyText || detail.snippet || '').trim();
+  const labelIds = Array.isArray(detail.labelIds) ? detail.labelIds : [];
 
   return {
     id: detail.id,
-    threadId: detail.threadId,
-    subject,
-    from,
-    to,
-    dateFormatted,
+    threadId: detail.threadId || detail.id,
+    subject: detail.subject || '(No Subject)',
+    from: detail.from || 'Unknown Sender',
+    to: detail.to || fallbackMailbox,
+    dateFormatted: formatDateTimeDdMmYyyy(validDate),
     rawDateIso: validDate.toISOString(),
     snippet: detail.snippet || bodyText.slice(0, 140),
     bodyText,
-    isUnread: labelIds.includes('UNREAD'),
+    isUnread: Boolean(detail.isUnread) || labelIds.includes('UNREAD'),
     labelIds,
   };
 }
@@ -256,77 +154,90 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
   members,
   bookings,
   slots,
-  onGoogleSignedIn,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'gmail_hub' | 'calendar_sync' | 'both'>('both');
-  const [token, setToken] = useState<string | null>(null);
-  const [needsAuth, setNeedsAuth] = useState<boolean>(true);
-  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
-  const [connectedGoogleEmail, setConnectedGoogleEmail] = useState<string>('');
+  const [activeSubTab, setActiveSubTab] = useState<'email_hub' | 'calendar_sync' | 'both'>('both');
+  const [connectedMailboxEmail, setConnectedMailboxEmail] = useState<string>(SYSTEM_OUTBOUND_EMAIL);
   const [mailboxTotalMessages, setMailboxTotalMessages] = useState<number | null>(null);
 
-  // Gmail Folder & Messages State
+  // Permanent IMAP Folder & Messages State
   const [activeFolder, setActiveFolder] = useState<'INBOX' | 'SENT' | 'ALL'>('INBOX');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [messages, setMessages] = useState<GmailMessageSummary[]>([]);
+  const [messages, setMessages] = useState<MailboxMessageSummary[]>([]);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
   const [isMutatingEmail, setIsMutatingEmail] = useState<boolean>(false);
+  const [isVerifyingConnection, setIsVerifyingConnection] = useState<boolean>(false);
 
   // Compose Email State
   const [composeTo, setComposeTo] = useState<string>('');
   const [composeSubject, setComposeSubject] = useState<string>('');
   const [composeBody, setComposeBody] = useState<string>('');
-  const [composeThreadId, setComposeThreadId] = useState<string | undefined>(undefined);
 
   // Mandatory Confirmation Modal State
   const [pendingConfirmation, setPendingConfirmation] =
-    useState<PendingGmailConfirmation | null>(null);
+    useState<PendingEmailConfirmation | null>(null);
 
   // Status Notices
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
-  // Automated Registration & Password-Setup Email Relay Status
-  const [relayStatus, setRelayStatus] = useState<RegistrationRelayStatus>({
+  // Permanent Email Status (admin@jscpersonaltraining.co.uk IMAP 993 + SMTP 465)
+  const [relayStatus, setRelayStatus] = useState<EmailRelayStatus>({
     connected: false,
     permanentMode: false,
     emailAddress: null,
     linkedAtIso: null,
-    expiresInMinutes: 0,
     envEmailConfigured: false,
+    imapConfigured: false,
     smtpVerified: null,
     smtpVerifiedAtIso: null,
     smtpError: null,
+    imapVerified: null,
+    imapVerifiedAtIso: null,
+    imapError: null,
+    smtpHost: SYSTEM_MAIL_HOST,
+    smtpPort: SYSTEM_SMTP_PORT,
+    imapHost: SYSTEM_MAIL_HOST,
+    imapPort: SYSTEM_IMAP_PORT,
     serverEmailConfigured: false,
-    activeSenderEmail: ACTIVE_GMAIL_EMAIL,
-    defaultSenderEmail: ACTIVE_GMAIL_EMAIL,
+    activeSenderEmail: SYSTEM_OUTBOUND_EMAIL,
+    defaultSenderEmail: SYSTEM_OUTBOUND_EMAIL,
   });
   const [isUpdatingRelay, setIsUpdatingRelay] = useState<boolean>(false);
-  const [testRegRecipient, setTestRegRecipient] = useState<string>(ACTIVE_GMAIL_EMAIL);
+  const [testRegRecipient, setTestRegRecipient] = useState<string>(SYSTEM_OUTBOUND_EMAIL);
 
-  const fetchRelayStatus = useCallback(async () => {
+  const fetchRelayStatus = useCallback(async (forceVerify = false) => {
     try {
-      const resp = await fetch('/api/admin/gmail-sender-bridge/status');
+      const url = forceVerify
+        ? '/api/admin/gmail-sender-bridge/status?verify=1'
+        : '/api/admin/gmail-sender-bridge/status';
+      const resp = await fetch(url);
       if (resp.ok) {
-        const data = (await resp.json()) as Partial<RegistrationRelayStatus>;
-        const nextStatus: RegistrationRelayStatus = {
+        const data = (await resp.json()) as Partial<EmailRelayStatus>;
+        const nextStatus: EmailRelayStatus = {
           connected: Boolean(data.connected),
           permanentMode: Boolean(data.permanentMode),
           emailAddress: data.emailAddress || null,
           linkedAtIso: data.linkedAtIso || null,
-          expiresInMinutes: typeof data.expiresInMinutes === 'number' ? data.expiresInMinutes : 0,
           envEmailConfigured: Boolean(data.envEmailConfigured),
+          imapConfigured: Boolean(data.imapConfigured),
           smtpVerified: typeof data.smtpVerified === 'boolean' ? data.smtpVerified : null,
           smtpVerifiedAtIso: data.smtpVerifiedAtIso || null,
           smtpError: data.smtpError || null,
+          imapVerified: typeof data.imapVerified === 'boolean' ? data.imapVerified : null,
+          imapVerifiedAtIso: data.imapVerifiedAtIso || null,
+          imapError: data.imapError || null,
+          smtpHost: data.smtpHost || SYSTEM_MAIL_HOST,
+          smtpPort: typeof data.smtpPort === 'number' ? data.smtpPort : SYSTEM_SMTP_PORT,
+          imapHost: data.imapHost || SYSTEM_MAIL_HOST,
+          imapPort: typeof data.imapPort === 'number' ? data.imapPort : SYSTEM_IMAP_PORT,
           serverEmailConfigured: Boolean(data.serverEmailConfigured),
-          activeSenderEmail: data.activeSenderEmail || ACTIVE_GMAIL_EMAIL,
-          defaultSenderEmail: data.defaultSenderEmail || ACTIVE_GMAIL_EMAIL,
+          activeSenderEmail: data.activeSenderEmail || SYSTEM_OUTBOUND_EMAIL,
+          defaultSenderEmail: data.defaultSenderEmail || SYSTEM_OUTBOUND_EMAIL,
         };
         setRelayStatus(nextStatus);
-        if (nextStatus.emailAddress) {
-          setConnectedGoogleEmail((prev) => prev || nextStatus.emailAddress || ACTIVE_GMAIL_EMAIL);
+        if (nextStatus.activeSenderEmail) {
+          setConnectedMailboxEmail(nextStatus.activeSenderEmail);
         }
         return nextStatus;
       }
@@ -337,231 +248,113 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
   }, []);
 
   useEffect(() => {
-    void fetchRelayStatus();
+    void fetchRelayStatus(false);
   }, [fetchRelayStatus]);
 
-  const hasLiveInboxSession = Boolean((token && !needsAuth) || relayStatus.connected);
+  const activeMailboxAddress = relayStatus.activeSenderEmail || SYSTEM_OUTBOUND_EMAIL;
+  const isMailboxCredentialRejected = Boolean(
+    relayStatus.envEmailConfigured &&
+      (relayStatus.smtpVerified === false || relayStatus.imapVerified === false)
+  );
+  const hasPermanentInboxSync = Boolean(
+    relayStatus.envEmailConfigured && relayStatus.imapConfigured && !isMailboxCredentialRejected
+  );
   const canSendEmails = Boolean(
-    hasLiveInboxSession || relayStatus.envEmailConfigured || relayStatus.serverEmailConfigured
+    relayStatus.envEmailConfigured || relayStatus.serverEmailConfigured
   );
 
-  useEffect(() => {
-    const unsubAuth = initAuth(
-      (u, accessToken) => {
-        setToken(accessToken);
-        setNeedsAuth(false);
-        if (u.email) setConnectedGoogleEmail(u.email);
-      },
-      () => {
-        setToken(null);
-        setNeedsAuth(true);
-      }
-    );
-
-    const unsubToken = subscribeAccessToken((latestToken) => {
-      setToken(latestToken);
-      setNeedsAuth(!latestToken);
-    });
-
-    getAccessToken().then((existing) => {
-      if (existing) {
-        setToken(existing);
-        setNeedsAuth(false);
-      }
-    });
-
-    return () => {
-      unsubAuth();
-      unsubToken();
-    };
-  }, []);
-
-  const fetchGmailMessages = useCallback(
-    async (accessToken: string | null, folder: 'INBOX' | 'SENT' | 'ALL', queryText: string) => {
+  const fetchMailboxMessages = useCallback(
+    async (folder: 'INBOX' | 'SENT' | 'ALL', queryText: string) => {
       setIsLoadingMessages(true);
       setErrorBanner(null);
       try {
-        // When browser RAM token is cleared after a page refresh, use the authenticated server bridge seamlessly
-        if (!accessToken) {
-          const adminBearer = await getAdminApiAuthToken();
-          if (!adminBearer) {
-            setNeedsAuth(true);
-            return;
-          }
-          const params = new URLSearchParams({ folder });
-          if (queryText.trim()) params.set('q', queryText.trim());
-          const proxyRes = await fetch(
-            `/api/admin/gmail-sender-bridge/messages?${params.toString()}`,
-            {
-              headers: { Authorization: `Bearer ${adminBearer}` },
-            }
-          );
-          if (proxyRes.status === 401 || proxyRes.status === 403) {
-            setNeedsAuth(true);
-            await fetchRelayStatus();
-            return;
-          }
-          if (!proxyRes.ok) {
-            const errData = (await proxyRes.json().catch(() => ({}))) as { error?: string };
-            throw new Error(errData.error || `Could not load Gmail messages (HTTP ${proxyRes.status}).`);
-          }
-          const proxyData = (await proxyRes.json()) as {
-            emailAddress?: string;
-            messagesTotal?: number | null;
-            messages?: GmailApiMessageDetail[];
-          };
-          if (proxyData.emailAddress) {
-            setConnectedGoogleEmail(proxyData.emailAddress);
-          }
-          if (typeof proxyData.messagesTotal === 'number') {
-            setMailboxTotalMessages(proxyData.messagesTotal);
-          }
-          const resolvedProxy = (proxyData.messages || []).map((detail) =>
-            parseGmailMessageDetail(detail)
-          );
-          setMessages(resolvedProxy);
-          setSelectedMessageId((prev) =>
-            prev && resolvedProxy.some((m) => m.id === prev) ? prev : resolvedProxy[0]?.id || null
-          );
-          return;
-        }
-
-        // 1. Fetch authenticated Gmail profile directly when browser token is in memory
-        const profileRes = await fetch(
-          'https://gmail.googleapis.com/gmail/v1/users/me/profile',
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          }
-        );
-        if (profileRes.status === 401 || profileRes.status === 403) {
-          setNeedsAuth(true);
-          setToken(null);
+        const adminBearer = await getAdminApiAuthToken();
+        if (!adminBearer) {
           throw new Error(
-            `Please Sign in with Google (${ACTIVE_GMAIL_EMAIL}) to refresh live Gmail & Google Calendar permissions.`
+            'Admin session expired. Please sign in again as Trainer Admin to view synced messages.'
           );
         }
-        if (profileRes.ok) {
-          const profileData = (await profileRes.json()) as {
-            emailAddress?: string;
-            messagesTotal?: number;
-          };
-          if (profileData.emailAddress) {
-            setConnectedGoogleEmail(profileData.emailAddress);
-          }
-          if (typeof profileData.messagesTotal === 'number') {
-            setMailboxTotalMessages(profileData.messagesTotal);
-          }
-        }
 
-        // 2. List messages in selected folder / search query
-        const params = new URLSearchParams({
-          maxResults: '15',
-        });
-        if (folder !== 'ALL') {
-          params.set('labelIds', folder);
-        }
-        if (queryText.trim()) {
-          params.set('q', queryText.trim());
-        }
+        const params = new URLSearchParams({ folder });
+        if (queryText.trim()) params.set('q', queryText.trim());
 
-        const listRes = await fetch(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages?${params.toString()}`,
+        const proxyRes = await fetch(
+          `/api/admin/gmail-sender-bridge/messages?${params.toString()}`,
           {
-            headers: { Authorization: `Bearer ${accessToken}` },
+            headers: { Authorization: `Bearer ${adminBearer}` },
           }
         );
 
-        if (!listRes.ok) {
-          throw new Error(`Could not load Gmail messages (HTTP ${listRes.status}).`);
-        }
-
-        const listData = (await listRes.json()) as {
-          messages?: Array<{ id: string; threadId: string }>;
+        const proxyData = (await proxyRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          needsSecretSetup?: boolean;
+          error?: string;
+          emailAddress?: string;
+          messagesTotal?: number | null;
+          messages?: ServerImapMessageDetail[];
         };
-        const rawRefs = listData.messages || [];
-        if (rawRefs.length === 0) {
-          setMessages([]);
-          setSelectedMessageId(null);
-          return;
+
+        if (!proxyRes.ok) {
+          if (proxyRes.status === 401 || proxyData.needsSecretSetup) {
+            await fetchRelayStatus(false);
+          }
+          throw new Error(
+            proxyData.error ||
+              `Could not sync messages for ${activeMailboxAddress} (HTTP ${proxyRes.status}).`
+          );
         }
 
-        // 3. Fetch full details for top messages
-        const detailPromises = rawRefs.slice(0, 12).map(async (ref) => {
-          const detailRes = await fetch(
-            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
-              ref.id
-            )}?format=full`,
-            {
-              headers: { Authorization: `Bearer ${accessToken}` },
-            }
-          );
-          if (!detailRes.ok) return null;
-          const detailJson = (await detailRes.json()) as GmailApiMessageDetail;
-          return parseGmailMessageDetail(detailJson);
-        });
+        const resolvedMailbox = proxyData.emailAddress || activeMailboxAddress;
+        setConnectedMailboxEmail(resolvedMailbox);
+        if (typeof proxyData.messagesTotal === 'number') {
+          setMailboxTotalMessages(proxyData.messagesTotal);
+        }
 
-        const resolved = (await Promise.all(detailPromises)).filter(
-          (item): item is GmailMessageSummary => item !== null
+        const resolvedMessages = (proxyData.messages || []).map((detail) =>
+          mapServerMessageToSummary(detail, resolvedMailbox)
         );
-        setMessages(resolved);
+        setMessages(resolvedMessages);
         setSelectedMessageId((prev) =>
-          prev && resolved.some((m) => m.id === prev) ? prev : resolved[0]?.id || null
+          prev && resolvedMessages.some((m) => m.id === prev)
+            ? prev
+            : resolvedMessages[0]?.id || null
         );
       } catch (err) {
         setErrorBanner(
-          err instanceof Error ? err.message : 'Unable to fetch Gmail inbox messages.'
+          err instanceof Error
+            ? err.message
+            : `Unable to sync ${activeMailboxAddress} inbox messages.`
         );
       } finally {
         setIsLoadingMessages(false);
       }
     },
-    [fetchRelayStatus]
+    [activeMailboxAddress, fetchRelayStatus]
   );
 
   useEffect(() => {
-    if (token && !needsAuth) {
-      void fetchGmailMessages(token, activeFolder, searchQuery);
-    } else if (relayStatus.connected) {
-      void fetchGmailMessages(null, activeFolder, searchQuery);
+    if (hasPermanentInboxSync) {
+      void fetchMailboxMessages(activeFolder, searchQuery);
     }
-  }, [token, needsAuth, relayStatus.connected, activeFolder, fetchGmailMessages]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPermanentInboxSync, activeFolder]);
 
-  const handleAdminGoogleSignIn = async () => {
-    setIsLoggingIn(true);
+  const handleVerifyAndRefreshMailbox = async () => {
+    setIsVerifyingConnection(true);
     setErrorBanner(null);
     setSuccessBanner(null);
     try {
-      const result = await googleSignIn({
-        loginHint: ACTIVE_GMAIL_EMAIL,
-      });
-      if (result) {
-        setToken(result.accessToken);
-        setNeedsAuth(false);
-        if (result.user.email) {
-          setConnectedGoogleEmail(result.user.email);
+      const updated = await fetchRelayStatus(true);
+      if (updated?.envEmailConfigured && updated.imapVerified !== false) {
+        await fetchMailboxMessages(activeFolder, searchQuery);
+        if (updated.smtpVerified !== false) {
+          setSuccessBanner(
+            `Permanent login verified for ${updated.activeSenderEmail} (${updated.imapHost} · IMAP ${updated.imapPort} / SMTP ${updated.smtpPort}).`
+          );
         }
-        if (onGoogleSignedIn) {
-          onGoogleSignedIn(result.user);
-        }
-        const signedInEmail = result.user.email || ACTIVE_GMAIL_EMAIL;
-        // Automatically sync this authorized admin Gmail session to the server bridge so signup emails work immediately and survive browser reloads
-        const bridged = await syncAdminGmailBridgeToServer(result.accessToken);
-        await fetchRelayStatus();
-        setSuccessBanner(
-          bridged
-            ? `Connected ${signedInEmail} — Gmail Inbox, Calendar Sync, and automated new-user signup emails are now active and stay synced across page refreshes!`
-            : `Signed in with Google as ${signedInEmail}. Gmail Inbox/Send and Google Calendar Sync are active!`
-        );
-        await fetchGmailMessages(result.accessToken, activeFolder, searchQuery);
       }
-    } catch (err) {
-      setErrorBanner(
-        err instanceof Error
-          ? err.message
-          : 'Google Sign-In was cancelled or could not be completed.'
-      );
     } finally {
-      setIsLoggingIn(false);
+      setIsVerifyingConnection(false);
     }
   };
 
@@ -579,6 +372,7 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
         rawEmail &&
         rawEmail.includes('@') &&
         rawEmail !== ADMIN_EMAIL.toLowerCase() &&
+        rawEmail !== SYSTEM_OUTBOUND_EMAIL.toLowerCase() &&
         !seen.has(rawEmail)
       ) {
         seen.add(rawEmail);
@@ -594,9 +388,8 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
     setSuccessBanner(null);
 
     if (!canSendEmails) {
-      setNeedsAuth(true);
       setErrorBanner(
-        `Please click "Sign in with Google" to connect ${ACTIVE_GMAIL_EMAIL} (or add GMAIL_APP_PASSWORD in Settings → Secrets for permanent 24/7 sending) before sending emails.`
+        `Add ADMIN_EMAIL_PASSWORD for ${SYSTEM_OUTBOUND_EMAIL} (${SYSTEM_MAIL_HOST}:${SYSTEM_SMTP_PORT}) in Settings → Secrets or hosting Environment Variables before sending emails.`
       );
       return;
     }
@@ -618,13 +411,11 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
       return;
     }
 
-    // Open mandatory confirmation dialog before mutating/sending via Gmail API
     setPendingConfirmation({
       type: 'send_email',
       to: cleanTo,
       subject: cleanSubject,
       body: cleanBody,
-      threadId: composeThreadId,
     });
   };
 
@@ -633,13 +424,9 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
     const action = pendingConfirmation;
     setPendingConfirmation(null);
 
-    const directGoogleToken = token || (await getAccessToken());
-    const adminBearer = directGoogleToken || (await getAdminApiAuthToken());
+    const adminBearer = await getAdminApiAuthToken();
     if (!adminBearer) {
-      setNeedsAuth(true);
-      setErrorBanner(
-        `Please sign in as an admin or connect ${ACTIVE_GMAIL_EMAIL} before performing this action.`
-      );
+      setErrorBanner('Please sign in as an admin before performing this action.');
       return;
     }
 
@@ -649,152 +436,56 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
 
     try {
       if (action.type === 'send_email') {
-        if (directGoogleToken) {
-          const stripCrlf = (v: string) => v.replace(/[\r\n]+/g, ' ').trim();
-          const senderAddress = stripCrlf(connectedGoogleEmail || ACTIVE_GMAIL_EMAIL);
-          const rfc2822Lines = [
-            `From: ${senderAddress}`,
-            `To: ${stripCrlf(action.to)}`,
-            `Subject: ${stripCrlf(action.subject)}`,
-            'Content-Type: text/plain; charset="UTF-8"',
-            'MIME-Version: 1.0',
-            '',
-            action.body,
-          ];
-          const rawBase64Url = encodeBase64UrlUtf8(rfc2822Lines.join('\r\n'));
-
-          const sendRes = await fetch(
-            'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${directGoogleToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(
-                action.threadId
-                  ? { raw: rawBase64Url, threadId: action.threadId }
-                  : { raw: rawBase64Url }
-              ),
-            }
-          );
-
-          if (!sendRes.ok) {
-            const errText = await sendRes.text();
-            throw new Error(`Gmail send failed (${sendRes.status}): ${errText}`);
-          }
-
-          setSuccessBanner(
-            `Email "${action.subject}" sent to ${action.to} via ${senderAddress}!`
-          );
-          setComposeSubject('');
-          setComposeBody('');
-          setComposeThreadId(undefined);
-          await fetchGmailMessages(directGoogleToken, activeFolder, searchQuery);
-        } else {
-          // Send via authenticated server permanent SMTP (GMAIL_APP_PASSWORD) or server-synced Gmail bridge
-          const sendRes = await fetch('/api/admin/gmail-sender-bridge/send-email', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${adminBearer}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              to: action.to,
-              subject: action.subject,
-              body: action.body,
-              threadId: action.threadId,
-            }),
-          });
-          const sendData = (await sendRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            error?: string;
-            message?: string;
-            senderEmail?: string;
-          };
-          if (!sendRes.ok || !sendData.ok) {
-            throw new Error(sendData.error || 'Could not send email from server Gmail sender.');
-          }
-          setSuccessBanner(
-            sendData.message ||
-              `Email "${action.subject}" sent to ${action.to} from ${sendData.senderEmail || ACTIVE_GMAIL_EMAIL}!`
-          );
-          setComposeSubject('');
-          setComposeBody('');
-          setComposeThreadId(undefined);
-          if (relayStatus.connected) {
-            await fetchGmailMessages(null, activeFolder, searchQuery);
-          }
+        const sendRes = await fetch('/api/admin/gmail-sender-bridge/send-email', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminBearer}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            to: action.to,
+            subject: action.subject,
+            body: action.body,
+          }),
+        });
+        const sendData = (await sendRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          message?: string;
+          senderEmail?: string;
+        };
+        if (!sendRes.ok || !sendData.ok) {
+          throw new Error(sendData.error || `Could not send email from ${SYSTEM_OUTBOUND_EMAIL}.`);
+        }
+        setSuccessBanner(
+          sendData.message ||
+            `Email "${action.subject}" sent to ${action.to} from ${sendData.senderEmail || SYSTEM_OUTBOUND_EMAIL}!`
+        );
+        setComposeSubject('');
+        setComposeBody('');
+        if (hasPermanentInboxSync && (activeFolder === 'SENT' || activeFolder === 'ALL')) {
+          await fetchMailboxMessages(activeFolder, searchQuery);
         }
       } else if (action.type === 'trash_email') {
-        if (directGoogleToken) {
-          const trashRes = await fetch(
-            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
-              action.message.id
-            )}/trash`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${directGoogleToken}`,
-              },
-            }
+        const trashRes = await fetch('/api/admin/gmail-sender-bridge/trash', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminBearer}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ messageId: action.message.id }),
+        });
+        const trashData = (await trashRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!trashRes.ok || !trashData.ok) {
+          throw new Error(
+            trashData.error || `Could not move email to Trash (HTTP ${trashRes.status}).`
           );
-          if (!trashRes.ok) {
-            throw new Error(`Could not move email to trash (HTTP ${trashRes.status}).`);
-          }
-          setSuccessBanner(`Moved "${action.message.subject}" to Gmail Trash.`);
-          await fetchGmailMessages(directGoogleToken, activeFolder, searchQuery);
-        } else {
-          const trashRes = await fetch('/api/admin/gmail-sender-bridge/trash', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${adminBearer}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ messageId: action.message.id }),
-          });
-          const trashData = (await trashRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            error?: string;
-          };
-          if (!trashRes.ok || !trashData.ok) {
-            throw new Error(trashData.error || `Could not move email to trash (HTTP ${trashRes.status}).`);
-          }
-          setSuccessBanner(`Moved "${action.message.subject}" to Gmail Trash.`);
-          await fetchGmailMessages(null, activeFolder, searchQuery);
         }
-      } else if (action.type === 'activate_registration_relay') {
-        if (!directGoogleToken) {
-          setNeedsAuth(true);
-          throw new Error(`Please Sign in with Google (${ACTIVE_GMAIL_EMAIL}) first to activate the relay.`);
-        }
-        setIsUpdatingRelay(true);
-        try {
-          const bridgeRes = await fetch('/api/admin/gmail-sender-bridge', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${directGoogleToken}`,
-            },
-          });
-          const bridgeData = (await bridgeRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            error?: string;
-            message?: string;
-            emailAddress?: string;
-          };
-          if (!bridgeRes.ok || !bridgeData.ok) {
-            throw new Error(
-              bridgeData.error || 'Could not activate automated registration email relay.'
-            );
-          }
-          await fetchRelayStatus();
-          setSuccessBanner(
-            bridgeData.message ||
-              `Automated registration & password-setup emails are now active from ${bridgeData.emailAddress || action.email}!`
-          );
-        } finally {
-          setIsUpdatingRelay(false);
-        }
+        setSuccessBanner(`Moved "${action.message.subject}" to Trash.`);
+        await fetchMailboxMessages(activeFolder, searchQuery);
       } else if (action.type === 'send_test_registration_email') {
         setIsUpdatingRelay(true);
         try {
@@ -819,62 +510,32 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
               testData.error || 'Could not send test registration & password-setup email.'
             );
           }
-          await fetchRelayStatus();
+          await fetchRelayStatus(false);
           setSuccessBanner(
             testData.message ||
               `Test registration & password-setup email sent from ${action.from} to ${action.to}!`
           );
-          if (hasLiveInboxSession) {
-            await fetchGmailMessages(directGoogleToken, activeFolder, searchQuery);
+          if (hasPermanentInboxSync) {
+            await fetchMailboxMessages(activeFolder, searchQuery);
           }
         } finally {
           setIsUpdatingRelay(false);
         }
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Gmail operation failed.');
+      setErrorBanner(err instanceof Error ? err.message : 'Email operation failed.');
     } finally {
       setIsMutatingEmail(false);
     }
   };
 
-  const handleDisconnectRegistrationRelay = async () => {
-    const adminBearer = token || (await getAdminApiAuthToken());
-    if (!adminBearer) {
-      setErrorBanner('Sign in as an admin first to manage the registration email relay.');
-      return;
-    }
-    setIsUpdatingRelay(true);
-    setErrorBanner(null);
-    setSuccessBanner(null);
-    try {
-      const resp = await fetch('/api/admin/gmail-sender-bridge', {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${adminBearer}`,
-        },
-      });
-      if (!resp.ok) {
-        const data = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || 'Could not disconnect automated registration relay.');
-      }
-      await fetchRelayStatus();
-      setSuccessBanner('Disconnected the temporary Google session relay.');
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to disconnect email relay.');
-    } finally {
-      setIsUpdatingRelay(false);
-    }
-  };
-
-  const handlePrepareReply = (msg: GmailMessageSummary) => {
+  const handlePrepareReply = (msg: MailboxMessageSummary) => {
     const emailMatch = msg.from.match(/<([^>]+)>/);
     const replyAddress = emailMatch ? emailMatch[1] : msg.from;
     setComposeTo(replyAddress);
     setComposeSubject(
       msg.subject.toLowerCase().startsWith('re:') ? msg.subject : `Re: ${msg.subject}`
     );
-    setComposeThreadId(msg.threadId);
     setComposeBody(
       `\n\n--- On ${msg.dateFormatted}, ${msg.from} wrote: ---\n${msg.bodyText.slice(0, 600)}`
     );
@@ -882,101 +543,69 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
 
   return (
     <div className="space-y-6">
-      {/* Top Trainer Admin Gmail & Google Calendar Command Header */}
+      {/* Top Admin Email & Calendar Command Header */}
       <div className="rounded-2xl border-2 border-slate-900 bg-white p-5 sm:p-6 shadow-xs">
         <div className="flex flex-col gap-4 pb-4 border-b border-slate-100">
           <div className="w-full space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-mono uppercase tracking-wider font-extrabold">
                 <Mail className="w-3.5 h-3.5" />
-                <span>Trainer Admin Gmail &amp; Google Calendar Plugin</span>
+                <span>Admin Email Hub</span>
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-800 border border-slate-200 text-[11px] font-mono font-bold">
                 <KeyRound className="w-3 h-3 text-rose-600" />
-                <span>Active Gmail Sender: {connectedGoogleEmail || ACTIVE_GMAIL_EMAIL}</span>
+                <span>Permanent Mailbox: {activeMailboxAddress}</span>
               </span>
-              {relayStatus.envEmailConfigured && relayStatus.smtpVerified !== false ? (
+              {relayStatus.envEmailConfigured && !isMailboxCredentialRejected ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-100" />
                   <span>
-                    Permanent 24/7 Email Verified ({relayStatus.activeSenderEmail || ACTIVE_GMAIL_EMAIL})
+                    Permanent 24/7 IMAP + SMTP Active ({activeMailboxAddress})
                   </span>
                 </span>
-              ) : relayStatus.envEmailConfigured && relayStatus.smtpVerified === false ? (
+              ) : isMailboxCredentialRejected ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-bold">
                   <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-                  <span>GMAIL_APP_PASSWORD Rejected — Check Secret</span>
-                </span>
-              ) : hasLiveInboxSession ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>
-                    Google Connected ({connectedGoogleEmail || relayStatus.emailAddress || ACTIVE_GMAIL_EMAIL}
-                    {relayStatus.expiresInMinutes > 0 ? ` · ~${relayStatus.expiresInMinutes}m left` : ''})
-                  </span>
+                  <span>ADMIN_EMAIL_PASSWORD Rejected — Check Secret</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Connect {ACTIVE_GMAIL_EMAIL} for Live Gmail &amp; Signup Emails</span>
+                  <span>Add ADMIN_EMAIL_PASSWORD in Secrets to Sync {SYSTEM_OUTBOUND_EMAIL}</span>
                 </span>
               )}
             </div>
 
             <h3 className="w-full font-display text-[21px] sm:text-[27px] font-bold text-slate-900 uppercase leading-tight">
-              Trainer Admin Gmail Inbox, Client Email Dispatch &amp; Google Calendar Sync
+              Email Inbox, Dispatch ({activeMailboxAddress}) &amp; Calendar Sync
             </h3>
             <p className="w-full text-xs text-slate-600">
-              Sign in with Google using <strong className="font-mono">{ACTIVE_GMAIL_EMAIL}</strong> to
-              send and receive application and client emails directly through Gmail and synchronize your
-              7-day PT studio diary with Google Calendar.
+              Permanently logged into <strong className="font-mono">{activeMailboxAddress}</strong>{' '}
+              via SiteGround <span className="font-mono">{relayStatus.imapHost}</span> (Incoming
+              IMAP Port <span className="font-mono">{relayStatus.imapPort}</span> · Outgoing SMTP
+              Port <span className="font-mono">{relayStatus.smtpPort}</span>). Every registration,
+              password reset, booking confirmation, inbox reply, and client email stays connected
+              24/7 with no 60-minute Google OAuth expiration.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Official Sign in with Google Button for Admin Users */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <button
               type="button"
-              onClick={handleAdminGoogleSignIn}
-              disabled={isLoggingIn}
-              className="gsi-material-button inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
+              onClick={() => void handleVerifyAndRefreshMailbox()}
+              disabled={isVerifyingConnection || isLoadingMessages}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border-2 border-slate-900 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-60"
             >
-              <div className="gsi-material-button-state" />
-              <div className="gsi-material-button-content-wrapper inline-flex items-center gap-2">
-                <div className="gsi-material-button-icon w-4 h-4 shrink-0">
-                  <svg
-                    version="1.1"
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 48 48"
-                    style={{ display: 'block' }}
-                  >
-                    <path
-                      fill="#EA4335"
-                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                    />
-                    <path
-                      fill="#4285F4"
-                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                    />
-                    <path fill="none" d="M0 0h48v48H0z" />
-                  </svg>
-                </div>
-                <span className="gsi-material-button-contents">
-                  {isLoggingIn
-                    ? 'Connecting Google Account...'
-                    : hasLiveInboxSession
-                      ? 'Refresh / Switch Google Account'
-                      : `Sign in with Google (${ACTIVE_GMAIL_EMAIL})`}
-                </span>
-              </div>
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  isVerifyingConnection || isLoadingMessages ? 'animate-spin' : ''
+                }`}
+              />
+              <span>
+                {isVerifyingConnection
+                  ? 'Verifying IMAP & SMTP...'
+                  : 'Verify Connection & Sync Inbox'}
+              </span>
             </button>
 
             {/* View Switcher */}
@@ -990,18 +619,18 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Gmail + Calendar
+                Email + Calendar
               </button>
               <button
                 type="button"
-                onClick={() => setActiveSubTab('gmail_hub')}
+                onClick={() => setActiveSubTab('email_hub')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeSubTab === 'gmail_hub'
+                  activeSubTab === 'email_hub'
                     ? 'bg-rose-600 text-white shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Gmail Only
+                Email Only
               </button>
               <button
                 type="button"
@@ -1018,125 +647,110 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
           </div>
         </div>
 
-        {/* Admin Credentials & Status Bar */}
+        {/* Active Mailbox Bar */}
         <div className="mt-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
               <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>Active Gmail Account:</span>
+              <span>Permanent Mailbox Login:</span>
               <code className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-slate-900 font-bold">
-                {connectedGoogleEmail || ACTIVE_GMAIL_EMAIL}
+                {activeMailboxAddress}
               </code>
+              <span className="text-[11px] text-slate-500 font-mono">
+                ({relayStatus.imapHost} · IMAP {relayStatus.imapPort} / SMTP {relayStatus.smtpPort})
+              </span>
             </span>
           </div>
 
-          {mailboxTotalMessages !== null && hasLiveInboxSession && (
+          {mailboxTotalMessages !== null && hasPermanentInboxSync && (
             <span className="font-mono text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md font-bold">
-              Mailbox Connected · {mailboxTotalMessages.toLocaleString()} Total Gmail Messages
+              Synced · {mailboxTotalMessages.toLocaleString()} Messages in Folder
             </span>
           )}
         </div>
 
-        {/* Automated New-User Registration & Password-Setup Email Trigger Panel */}
+        {/* Automated New-User Registration & Generic Communications Email Status */}
         <div
           className={`mt-3 p-4 rounded-xl border space-y-3 text-xs ${
-            relayStatus.serverEmailConfigured
+            relayStatus.serverEmailConfigured && !isMailboxCredentialRejected
               ? 'bg-emerald-50/70 border-emerald-200'
-              : 'bg-amber-50/80 border-amber-200'
+              : isMailboxCredentialRejected
+                ? 'bg-rose-50/80 border-rose-200'
+                : 'bg-amber-50/80 border-amber-200'
           }`}
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2 font-bold text-slate-900">
-                {relayStatus.serverEmailConfigured ? (
+                {relayStatus.serverEmailConfigured && !isMailboxCredentialRejected ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : isMailboxCredentialRejected ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                 ) : (
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                 )}
-                <span>New-User Registration &amp; Password-Setup Email Sender:</span>
-                {relayStatus.envEmailConfigured && relayStatus.smtpVerified !== false ? (
+                <span>Permanent Inbox Sync &amp; Automated Sender:</span>
+                {relayStatus.envEmailConfigured && !isMailboxCredentialRejected ? (
                   <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-mono uppercase tracking-wider">
-                    Permanent 24/7 Verified ({relayStatus.activeSenderEmail})
+                    Permanent 24/7 Active ({activeMailboxAddress})
                   </span>
-                ) : relayStatus.envEmailConfigured && relayStatus.smtpVerified === false ? (
+                ) : isMailboxCredentialRejected ? (
                   <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-mono uppercase tracking-wider">
-                    App Password Auth Failed
-                  </span>
-                ) : relayStatus.connected && relayStatus.emailAddress ? (
-                  <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-mono uppercase tracking-wider">
-                    Active · Linked Session ({relayStatus.emailAddress}
-                    {relayStatus.expiresInMinutes > 0 ? ` · ~${relayStatus.expiresInMinutes}m` : ''})
+                    Mailbox Password Rejected
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-mono uppercase tracking-wider">
-                    Default Locked: {ACTIVE_GMAIL_EMAIL} (Awaiting Connection)
+                    Pre-Configured: {SYSTEM_OUTBOUND_EMAIL} (Awaiting Password Secret)
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-700 leading-relaxed">
-                {relayStatus.envEmailConfigured && relayStatus.smtpVerified === false ? (
+                {isMailboxCredentialRejected ? (
                   <span className="text-rose-800 font-semibold">
-                    {relayStatus.smtpError ||
-                      `Gmail rejected the saved GMAIL_APP_PASSWORD for ${relayStatus.activeSenderEmail}. Update it in Settings → Secrets.`}
+                    {relayStatus.imapError ||
+                      relayStatus.smtpError ||
+                      `Mail server (${relayStatus.imapHost}) rejected ADMIN_EMAIL_PASSWORD for ${activeMailboxAddress}. Update it in Settings → Secrets or hosting Environment Variables.`}
                   </span>
                 ) : relayStatus.envEmailConfigured ? (
                   <>
-                    <strong className="font-mono">{relayStatus.activeSenderEmail}</strong> is
-                    permanently connected and verified with Gmail on the server. Every new user
-                    signup, password reset, and booking confirmation sends automatically 24/7 — even
-                    after 60 minutes or when nobody is logged in.
-                  </>
-                ) : relayStatus.connected && relayStatus.emailAddress ? (
-                  <>
-                    New-user registration &amp; password-setup emails are actively sending from{' '}
-                    <strong className="font-mono">{relayStatus.emailAddress}</strong> and stay
-                    connected across page refreshes. Note: Google browser sessions expire after 60
-                    minutes by Google&apos;s security rules — add{' '}
-                    <code className="font-mono font-bold">GMAIL_APP_PASSWORD</code> in AI Studio{' '}
-                    <strong>Settings → Secrets</strong> below to make{' '}
-                    <strong className="font-mono">{ACTIVE_GMAIL_EMAIL}</strong> permanent 24/7
-                    forever.
+                    <strong className="font-mono">{activeMailboxAddress}</strong> is permanently
+                    logged in over TLS on{' '}
+                    <span className="font-mono">
+                      {relayStatus.imapHost} (IMAP {relayStatus.imapPort} &amp; SMTP{' '}
+                      {relayStatus.smtpPort})
+                    </span>
+                    . New user signups, password resets, booking confirmations, and inbox/sent sync
+                    stay active 24/7.
                   </>
                 ) : (
                   <>
-                    <strong className="font-mono">{ACTIVE_GMAIL_EMAIL}</strong> is permanently set
-                    as the default application sender. Sign in with Google above for an immediate
-                    session, or add a one-time <code className="font-mono font-bold">GMAIL_APP_PASSWORD</code>{' '}
-                    in AI Studio <strong>Settings → Secrets</strong> so{' '}
-                    <strong className="font-mono">{ACTIVE_GMAIL_EMAIL}</strong> stays permanently
-                    connected 24/7 without ever needing to sign in again.
+                    Incoming server <span className="font-mono">{SYSTEM_MAIL_HOST}</span> (IMAP{' '}
+                    <span className="font-mono">{SYSTEM_IMAP_PORT}</span>), outgoing server{' '}
+                    <span className="font-mono">{SYSTEM_MAIL_HOST}</span> (SMTP{' '}
+                    <span className="font-mono">{SYSTEM_SMTP_PORT}</span>), and address{' '}
+                    <strong className="font-mono">{SYSTEM_OUTBOUND_EMAIL}</strong> are pre-filled.
+                    Add <code className="font-mono font-bold">ADMIN_EMAIL_PASSWORD</code> in{' '}
+                    <strong>Settings → Secrets</strong> and{' '}
+                    <strong>SiteGround → Environment Variables</strong> with just your mailbox
+                    password to activate permanent Inbox &amp; automated sending.
                   </>
                 )}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!needsAuth && token && !relayStatus.connected && (
-                <button
-                  type="button"
-                  disabled={isUpdatingRelay || isMutatingEmail}
-                  onClick={() =>
-                    setPendingConfirmation({
-                      type: 'activate_registration_relay',
-                      email: connectedGoogleEmail || ACTIVE_GMAIL_EMAIL,
-                    })
-                  }
-                  className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-60"
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>Activate Registration Emails</span>
-                </button>
-              )}
-
-              {relayStatus.serverEmailConfigured && (
+            {relayStatus.serverEmailConfigured && (
+              <div className="flex flex-col items-end gap-1 shrink-0">
+                <span className="text-[10px] font-mono text-slate-600">
+                  From: <strong className="text-slate-900">{activeMailboxAddress}</strong> → Send Test To:
+                </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     type="email"
                     value={testRegRecipient}
                     onChange={(e) => setTestRegRecipient(e.target.value)}
-                    placeholder="test@example.com"
+                    placeholder="recipient@example.com"
                     aria-label="Test registration email recipient"
-                    className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg w-44 focus:outline-none focus:border-slate-900"
+                    className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg w-56 focus:outline-none focus:border-slate-900"
                   />
                   <button
                     type="button"
@@ -1145,10 +759,7 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                       setPendingConfirmation({
                         type: 'send_test_registration_email',
                         to: testRegRecipient.trim(),
-                        from:
-                          relayStatus.activeSenderEmail ||
-                          relayStatus.emailAddress ||
-                          ACTIVE_GMAIL_EMAIL,
+                        from: activeMailboxAddress,
                       })
                     }
                     className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
@@ -1157,19 +768,8 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                     <span>Send Test Setup Link</span>
                   </button>
                 </div>
-              )}
-
-              {relayStatus.connected && (
-                <button
-                  type="button"
-                  disabled={isUpdatingRelay}
-                  onClick={() => void handleDisconnectRegistrationRelay()}
-                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer disabled:opacity-50"
-                >
-                  Disconnect Session
-                </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1200,16 +800,16 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
         )}
       </div>
 
-      {/* SECTION 1: GMAIL INBOX, READING PANE & COMPOSE PANEL */}
-      {(activeSubTab === 'both' || activeSubTab === 'gmail_hub') && (
+      {/* SECTION 1: PERMANENT MAILBOX INBOX, READING PANE & COMPOSE PANEL */}
+      {(activeSubTab === 'both' || activeSubTab === 'email_hub') && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left 7 Columns: Gmail Inbox / Sent List + Message Reader */}
+          {/* Left 7 Columns: Inbox / Sent List + Message Reader */}
           <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Inbox className="w-4 h-4 text-rose-600" />
                 <h4 className="text-base font-extrabold text-slate-900">
-                  Gmail Inbox &amp; Sent Messages ({connectedGoogleEmail || ACTIVE_GMAIL_EMAIL})
+                  Inbox &amp; Sent Messages ({connectedMailboxEmail})
                 </h4>
               </div>
 
@@ -1231,12 +831,12 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                   ))}
                 </div>
 
-                {hasLiveInboxSession && (
+                {hasPermanentInboxSync && (
                   <button
                     type="button"
-                    onClick={() => void fetchGmailMessages(token, activeFolder, searchQuery)}
+                    onClick={() => void fetchMailboxMessages(activeFolder, searchQuery)}
                     disabled={isLoadingMessages}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw
                       className={`w-3.5 h-3.5 ${isLoadingMessages ? 'animate-spin' : ''}`}
@@ -1251,8 +851,8 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (hasLiveInboxSession) {
-                  void fetchGmailMessages(token, activeFolder, searchQuery);
+                if (hasPermanentInboxSync) {
+                  void fetchMailboxMessages(activeFolder, searchQuery);
                 }
               }}
               className="flex items-center gap-2"
@@ -1263,81 +863,58 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search Gmail messages (e.g. client name, booking, consultation)..."
+                  placeholder={`Search ${connectedMailboxEmail} messages (e.g. client name, booking, registration)...`}
                   className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
                 />
               </div>
               <button
                 type="submit"
-                disabled={!hasLiveInboxSession || isLoadingMessages}
+                disabled={!hasPermanentInboxSync || isLoadingMessages}
                 className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 Search
               </button>
             </form>
 
-            {!hasLiveInboxSession ? (
-              <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-3">
-                <Mail className="w-8 h-8 text-rose-600 mx-auto" />
-                <div className="space-y-1">
-                  <p className="text-sm font-bold text-slate-900">
-                    {relayStatus.envEmailConfigured
-                      ? `Permanent Outgoing Email Active (${ACTIVE_GMAIL_EMAIL})`
-                      : `Connect Gmail (${ACTIVE_GMAIL_EMAIL})`}
-                  </p>
-                  <p className="text-xs text-slate-600 max-w-md mx-auto">
-                    {relayStatus.envEmailConfigured
-                      ? `Outgoing signup emails and Compose & Send on the right are permanently active 24/7 via ${ACTIVE_GMAIL_EMAIL}. Sign in with Google below only if you also want to browse your live Gmail Inbox.`
-                      : 'Click Sign in with Google below to grant permission to read and send emails from your Gmail account and sync your Google Calendar.'}
-                  </p>
+            {!hasPermanentInboxSync ? (
+              <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-left">
+                <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+                  <KeyRound className="w-5 h-5 text-amber-600 shrink-0" />
+                  <span>
+                    {isMailboxCredentialRejected
+                      ? `Check ADMIN_EMAIL_PASSWORD for ${activeMailboxAddress}`
+                      : `Permanent Mailbox Pre-Configured (${SYSTEM_OUTBOUND_EMAIL})`}
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleAdminGoogleSignIn}
-                  disabled={isLoggingIn}
-                  className="gsi-material-button inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-bold shadow-xs cursor-pointer"
-                >
-                  <div className="gsi-material-button-state" />
-                  <div className="gsi-material-button-content-wrapper inline-flex items-center gap-2">
-                    <div className="gsi-material-button-icon w-4 h-4 shrink-0">
-                      <svg
-                        version="1.1"
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 48 48"
-                        style={{ display: 'block' }}
-                      >
-                        <path
-                          fill="#EA4335"
-                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                        />
-                        <path
-                          fill="#4285F4"
-                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                        />
-                        <path fill="none" d="M0 0h48v48H0z" />
-                      </svg>
-                    </div>
-                    <span className="gsi-material-button-contents">
-                      Sign in with Google ({ACTIVE_GMAIL_EMAIL})
-                    </span>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {isMailboxCredentialRejected
+                    ? relayStatus.imapError ||
+                      relayStatus.smtpError ||
+                      `The mail server at ${relayStatus.imapHost} rejected the password stored in ADMIN_EMAIL_PASSWORD. Update it in Settings → Secrets / SiteGround Environment Variables, then click Verify Connection & Sync Inbox.`
+                    : `All server settings for ${SYSTEM_OUTBOUND_EMAIL} are pre-filled below. Add ADMIN_EMAIL_PASSWORD to Settings → Secrets (and SiteGround Environment Variables on your live server) so this panel stays permanently logged in.`}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono bg-white p-3 rounded-lg border border-slate-200 text-slate-700">
+                  <div>
+                    <strong>Mailbox:</strong> {SYSTEM_OUTBOUND_EMAIL}
                   </div>
-                </button>
+                  <div>
+                    <strong>Secret Key:</strong> ADMIN_EMAIL_PASSWORD
+                  </div>
+                  <div>
+                    <strong>Incoming IMAP:</strong> {SYSTEM_MAIL_HOST}:{SYSTEM_IMAP_PORT} (TLS)
+                  </div>
+                  <div>
+                    <strong>Outgoing SMTP:</strong> {SYSTEM_MAIL_HOST}:{SYSTEM_SMTP_PORT} (TLS)
+                  </div>
+                </div>
               </div>
             ) : isLoadingMessages ? (
               <div className="p-8 text-center text-xs text-slate-500">
-                Loading messages from Gmail ({activeFolder})...
+                Syncing messages from {connectedMailboxEmail} ({activeFolder})...
               </div>
             ) : messages.length === 0 ? (
               <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
-                No Gmail messages found in {activeFolder}.
+                No messages found in {activeFolder} for {connectedMailboxEmail}.
               </div>
             ) : (
               <div className="space-y-4">
@@ -1443,21 +1020,21 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
             )}
           </div>
 
-          {/* Right 5 Columns: Compose & Send Email via Gmail */}
+          {/* Right 5 Columns: Compose & Send Email via admin@jscpersonaltraining.co.uk */}
           <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Send className="w-4 h-4 text-rose-600" />
                 <h4 className="text-base font-extrabold text-slate-900">
-                  Compose &amp; Send Email via Gmail
+                  Compose &amp; Send Client Email
                 </h4>
               </div>
-              <span className="text-[11px] font-mono text-slate-500">
-                {connectedGoogleEmail || ACTIVE_GMAIL_EMAIL}
+              <span className="text-[11px] font-mono text-slate-600 font-semibold">
+                {activeMailboxAddress}
               </span>
             </div>
 
-            {/* Quick Template Pills */}
+            {/* Quick Template Buttons */}
             <div className="space-y-1.5">
               <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 1-Click Coaching Email Templates:
@@ -1555,7 +1132,9 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>
-                  {isMutatingEmail ? 'Sending Email...' : 'Review & Send Email via Gmail'}
+                  {isMutatingEmail
+                    ? 'Sending Email...'
+                    : `Review & Send from ${activeMailboxAddress}`}
                 </span>
               </button>
             </form>
@@ -1569,11 +1148,11 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
           currentUser={currentUser}
           bookings={bookings}
           slots={slots}
-          defaultLoginHint={ACTIVE_GMAIL_EMAIL}
+          defaultLoginHint={ADMIN_EMAIL}
         />
       )}
 
-      {/* MANDATORY CONFIRMATION MODAL BEFORE SENDING OR TRASHING GMAIL MESSAGES */}
+      {/* MANDATORY CONFIRMATION MODAL BEFORE SENDING OR TRASHING MESSAGES */}
       {pendingConfirmation && (
         <div
           onClick={() => setPendingConfirmation(null)}
@@ -1594,12 +1173,10 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                 )}
                 <h4 className="text-base font-extrabold text-slate-900">
                   {pendingConfirmation.type === 'send_email'
-                    ? 'Confirm Sending Gmail Message?'
+                    ? 'Confirm Sending Client Email?'
                     : pendingConfirmation.type === 'trash_email'
-                      ? 'Move Email to Gmail Trash?'
-                      : pendingConfirmation.type === 'activate_registration_relay'
-                        ? 'Activate Automated Registration Emails?'
-                        : 'Send Test Password-Setup Email?'}
+                      ? 'Move Email to Trash?'
+                      : 'Send Test Password-Setup Email?'}
                 </h4>
               </div>
               <button
@@ -1615,10 +1192,7 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
               <div className="space-y-2 text-xs text-slate-600">
                 <p>
                   Please confirm that you want to send the following email from{' '}
-                  <strong className="text-slate-900">
-                    {connectedGoogleEmail || ACTIVE_GMAIL_EMAIL}
-                  </strong>
-                  :
+                  <strong className="text-slate-900 font-mono">{activeMailboxAddress}</strong>:
                 </p>
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
                   <div>
@@ -1637,38 +1211,14 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
             {pendingConfirmation.type === 'trash_email' && (
               <div className="space-y-2 text-xs text-slate-600">
                 <p>
-                  Are you sure you want to move this email to your Gmail Trash?
+                  Are you sure you want to move this email to Trash in{' '}
+                  <strong className="font-mono text-slate-900">{connectedMailboxEmail}</strong>?
                 </p>
                 <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 space-y-1 text-rose-950">
                   <div className="font-bold">{pendingConfirmation.message.subject}</div>
                   <div>From: {pendingConfirmation.message.from}</div>
                   <div className="font-mono text-[11px]">
                     {pendingConfirmation.message.dateFormatted}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {pendingConfirmation.type === 'activate_registration_relay' && (
-              <div className="space-y-2 text-xs text-slate-600">
-                <p>
-                  Allow JSC Personal Training to automatically send new-user registration
-                  password-setup links and password reset emails from{' '}
-                  <strong className="text-slate-900 font-mono">{pendingConfirmation.email}</strong>{' '}
-                  using your connected Google session?
-                </p>
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
-                  <div>
-                    <strong>Sender Account:</strong>{' '}
-                    <span className="font-mono">{pendingConfirmation.email}</span>
-                  </div>
-                  <div>
-                    <strong>Triggers Enabled:</strong> New user registration password-setup emails,
-                    Forgot My Password links, and booking confirmations.
-                  </div>
-                  <div className="text-[11px] text-emerald-800 pt-1">
-                    Your Google authorization token is held in server memory only and can be
-                    disconnected at any time from this panel.
                   </div>
                 </div>
               </div>
@@ -1719,9 +1269,7 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
                     ? 'Confirm & Send Email'
                     : pendingConfirmation.type === 'trash_email'
                       ? 'Confirm Move to Trash'
-                      : pendingConfirmation.type === 'activate_registration_relay'
-                        ? 'Confirm & Activate'
-                        : 'Confirm & Send Test Link'}
+                      : 'Confirm & Send Test Link'}
                 </span>
               </button>
             </div>

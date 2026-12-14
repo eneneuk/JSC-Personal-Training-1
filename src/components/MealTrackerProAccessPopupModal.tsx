@@ -129,7 +129,7 @@ export const MealTrackerProAccessPopupModal: React.FC<
       setDeliveryMessage(result.message);
       setProviderSetupNote(
         result.needsEmailProviderSetup
-          ? 'Add GMAIL_USER and GMAIL_APP_PASSWORD in Settings → Secrets so verification emails are delivered automatically.'
+          ? 'Add ADMIN_EMAIL_PASSWORD for admin@jscpersonaltraining.co.uk in Settings → Secrets or hosting Environment Variables so verification emails are delivered automatically.'
           : undefined
       );
       setStep('verify_email');
@@ -161,7 +161,7 @@ export const MealTrackerProAccessPopupModal: React.FC<
       setDeliveryMessage(result.message);
       setProviderSetupNote(
         result.needsEmailProviderSetup
-          ? 'Add GMAIL_USER and GMAIL_APP_PASSWORD in Settings → Secrets so verification emails are delivered automatically.'
+          ? 'Add ADMIN_EMAIL_PASSWORD for admin@jscpersonaltraining.co.uk in Settings → Secrets or hosting Environment Variables so verification emails are delivered automatically.'
           : undefined
       );
       setInfoMessage(`A fresh verification email has been sent to ${result.email}.`);

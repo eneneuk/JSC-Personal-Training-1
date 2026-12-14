@@ -54,18 +54,13 @@ In your SiteGround Node.js Project settings, open **Environment Variables** and 
 | `DEVELOPER_ADMIN_PASSWORD` | Password for Developer Admin (`developer.admin@collettpt.co.uk`) |
 | `PAID_MEMBER_PASSWORD` | Password for Paid Member (`paid.member@collettpt.co.uk`) |
 
-### Email Delivery (Choose ONE option)
+### Email Delivery (`admin@jscpersonaltraining.co.uk`)
 
-- **Option A — Gmail App Password:**
-  - `GMAIL_USER` = `jsc.pt.performance@gmail.com`
-  - `GMAIL_APP_PASSWORD` = your 16-character Google App Password
-- **Option B — SiteGround Email Account (SMTP):**
-  - Create a mailbox in SiteGround Site Tools (e.g. `hello@yourdomain.co.uk`), then set:
-    - `SMTP_HOST` = your SiteGround mail server hostname (from Site Tools → Email → Accounts → Mail Configuration)
-    - `SMTP_PORT` = `465` (or `587`)
-    - `SMTP_USER` = `hello@yourdomain.co.uk`
-    - `SMTP_PASS` = your mailbox password
-    - `SMTP_FROM` = `hello@yourdomain.co.uk`
+Outgoing server (`gukm1092.siteground.biz`), SMTP Port (`465`, SSL/TLS), Incoming server (`gukm1092.siteground.biz`), IMAP Port (`993`), and sender address (`admin@jscpersonaltraining.co.uk`) are **already pre-configured in the application**.
+
+You only need to add **one** variable in **Settings → Secrets** and **SiteGround → Environment Variables**:
+
+- `ADMIN_EMAIL_PASSWORD` = password for your `admin@jscpersonaltraining.co.uk` mailbox *(also accepts `SMTP_PASS`)*
 
 ---
 
@@ -82,7 +77,7 @@ In your SiteGround Node.js Project settings, open **Environment Variables** and 
 
 - **Why login/AI Secrets aren't included when pushing to GitHub:** Passwords and API keys saved in **AI Studio → Settings → Secrets** live **only** inside AI Studio's preview server. By design, they are **never** written into your code or pushed to GitHub (especially important because public GitHub repositories expose commit history to anyone on the internet).
 - **How to keep Secrets working across every future GitHub push on SiteGround:**
-  1. Add `ADMIN_TRAINER_PASSWORD`, `DEVELOPER_ADMIN_PASSWORD`, `PAID_MEMBER_PASSWORD`, `GEMINI_API_KEY`, `AUTH_SESSION_SECRET`, `GMAIL_USER`, and `GMAIL_APP_PASSWORD` **once** inside **SiteGround → Websites → Node.js Projects → Environment Variables** (never inside `.env` committed to Git).
+  1. Add `ADMIN_TRAINER_PASSWORD`, `DEVELOPER_ADMIN_PASSWORD`, `PAID_MEMBER_PASSWORD`, `GEMINI_API_KEY`, `AUTH_SESSION_SECRET`, and `ADMIN_EMAIL_PASSWORD` **once** inside **SiteGround → Websites → Node.js Projects → Environment Variables** (never inside `.env` committed to Git).
   2. Every future time you push code updates from GitHub to SiteGround, SiteGround automatically injects those saved **Environment Variables** into your live app without overwriting them.
   3. **Optional Persistent Data Folder (`DATA_DIR`):** If you want accounts claimed/registered directly in the live web app (`auth-users.json`) and usage quotas to persist outside SiteGround's build folder across GitHub redeploys, set `DATA_DIR` in SiteGround Environment Variables (for example, `../jscpt-persistent-data`).
   4. **Verify Live Readiness:** Visit `https://jscpersonaltraining.co.uk/api/health` after any GitHub deploy — `authSecretsConfigured` shows `true`/`false` booleans for each account without exposing any passwords.

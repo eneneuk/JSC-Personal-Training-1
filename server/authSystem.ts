@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import nodemailer from 'nodemailer';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
 
 export type ServerUserAccessTier = 'free' | 'paid' | 'paying_user' | 'admin' | 'developer';
 
@@ -534,7 +536,13 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export const DEFAULT_SYSTEM_GMAIL_USER = 'jsc.pt.performance@gmail.com';
+export const DEFAULT_SYSTEM_EMAIL_SENDER = 'admin@jscpersonaltraining.co.uk';
+export const DEFAULT_SYSTEM_GMAIL_USER = DEFAULT_SYSTEM_EMAIL_SENDER;
+export const DEFAULT_SMTP_HOST = 'gukm1092.siteground.biz';
+export const DEFAULT_SMTP_PORT = 465;
+export const DEFAULT_IMAP_HOST = 'gukm1092.siteground.biz';
+export const DEFAULT_IMAP_PORT = 993;
+
 const AUTHORIZED_ADMIN_GMAIL_EMAILS = new Set<string>([
   ADMIN_EMAIL.toLowerCase(),
 ]);
@@ -713,14 +721,14 @@ function encodeRfc2047Subject(subject: string): string {
   return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
 }
 
-function buildMultipartMimeBase64Url(params: {
+function buildMultipartMimeBuffer(params: {
   from: string;
   to: string;
   replyTo?: string;
   subject: string;
   text: string;
   html: string;
-}): string {
+}): Buffer {
   const boundary = `cpt_${crypto.randomBytes(12).toString('hex')}`;
   const headers: string[] = [
     `From: ${sanitizeHeaderValue(params.from)}`,
@@ -731,6 +739,8 @@ function buildMultipartMimeBase64Url(params: {
   }
   headers.push(
     `Subject: ${encodeRfc2047Subject(params.subject)}`,
+    `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${crypto.randomBytes(12).toString('hex')}@jscpersonaltraining.co.uk>`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
@@ -749,7 +759,18 @@ function buildMultipartMimeBase64Url(params: {
     `--${boundary}--`
   );
 
-  return Buffer.from(headers.join('\r\n'), 'utf8').toString('base64url');
+  return Buffer.from(headers.join('\r\n'), 'utf8');
+}
+
+function buildMultipartMimeBase64Url(params: {
+  from: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  text: string;
+  html: string;
+}): string {
+  return buildMultipartMimeBuffer(params).toString('base64url');
 }
 
 async function verifyGoogleGmailAccessToken(
@@ -795,107 +816,98 @@ async function verifyGoogleGmailAccessToken(
   }
 }
 
-async function sendViaSyncedAdminGmailApi(params: {
-  to: string;
-  replyTo?: string;
-  subject: string;
-  html: string;
-  text: string;
-}): Promise<{ delivered: boolean; senderEmail?: string; error?: string }> {
-  if (!syncedAdminGmailSender?.accessToken) {
-    return { delivered: false, error: 'No Google Synced admin Gmail account is connected.' };
-  }
-  const activeSender = syncedAdminGmailSender;
-  const raw = buildMultipartMimeBase64Url({
-    from: `JSC Personal Training <${activeSender.emailAddress}>`,
-    to: params.to,
-    replyTo: params.replyTo || activeSender.emailAddress,
-    subject: params.subject,
-    text: params.text,
-    html: params.html,
-  });
+interface SystemSmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  fromEmail: string;
+  fromHeader: string;
+  imapHost: string;
+  imapPort: number;
+  resendApiKey: string;
+}
 
-  try {
-    const resp = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${activeSender.accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ raw }),
-      signal: AbortSignal.timeout(12000),
-    });
+function getSystemSmtpConfig(): SystemSmtpConfig {
+  const host = getEnvSecretByKeys(['SMTP_HOST']) || DEFAULT_SMTP_HOST;
+  const rawPort = Number(getEnvSecretByKeys(['SMTP_PORT']) || DEFAULT_SMTP_PORT);
+  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : DEFAULT_SMTP_PORT;
+  const user = sanitizeHeaderValue(
+    getEnvSecretByKeys(['SMTP_USER', 'SYSTEM_EMAIL_USER']) || DEFAULT_SYSTEM_EMAIL_SENDER
+  );
+  const pass = getEnvSecretByKeys([
+    'ADMIN_EMAIL_PASSWORD',
+    'SMTP_PASS',
+    'admin_email_password',
+    'SITEGROUND_EMAIL_PASSWORD',
+    'EMAIL_PASSWORD',
+  ]);
+  const fromEmailRaw =
+    getEnvSecretByKeys(['SMTP_FROM']) || user || DEFAULT_SYSTEM_EMAIL_SENDER;
+  const fromEmail = sanitizeHeaderValue(fromEmailRaw);
+  const explicitHeader = getEnvSecretByKeys(['SYSTEM_EMAIL_FROM']);
+  const fromHeader = sanitizeHeaderValue(
+    explicitHeader ||
+      (fromEmail.includes('<') ? fromEmail : `JSC Personal Training <${fromEmail}>`)
+  );
+  const imapHost = getEnvSecretByKeys(['IMAP_HOST']) || DEFAULT_IMAP_HOST;
+  const rawImapPort = Number(getEnvSecretByKeys(['IMAP_PORT']) || DEFAULT_IMAP_PORT);
+  const imapPort =
+    Number.isFinite(rawImapPort) && rawImapPort > 0 ? rawImapPort : DEFAULT_IMAP_PORT;
+  const resendApiKey = getEnvSecretByKeys(['RESEND_API_KEY']);
 
-    if (resp.ok) {
-      return { delivered: true, senderEmail: activeSender.emailAddress };
-    }
-
-    if (resp.status === 401 || resp.status === 403) {
-      // Clear expired/revoked in-memory Google token so Admin Panel reflects reconnect needed
-      syncedAdminGmailSender = null;
-      return {
-        delivered: false,
-        senderEmail: activeSender.emailAddress,
-        error:
-          'Google Synced Gmail session expired. Please click Sign in with Google in the Admin Panel to refresh it, or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets for permanent delivery.',
-      };
-    }
-
-    const errText = await resp.text().catch(() => '');
-    return {
-      delivered: false,
-      senderEmail: activeSender.emailAddress,
-      error: `Gmail API send failed (HTTP ${resp.status}): ${errText.slice(0, 160)}`,
-    };
-  } catch (err) {
-    return {
-      delivered: false,
-      senderEmail: activeSender.emailAddress,
-      error: err instanceof Error ? err.message : 'Gmail API delivery failed.',
-    };
-  }
+  return {
+    host,
+    port,
+    secure: port === 465,
+    user,
+    pass,
+    fromEmail,
+    fromHeader,
+    imapHost,
+    imapPort,
+    resendApiKey,
+  };
 }
 
 export function isEnvEmailConfigured(): boolean {
-  const hasGmail = Boolean(
-    getEnvSecretByKeys(['GMAIL_APP_PASSWORD']).replace(/\s+/g, '').trim()
-  );
-  const hasResend = Boolean(getEnvSecretByKeys(['RESEND_API_KEY']));
-  const hasSmtp = Boolean(
-    getEnvSecretByKeys(['SMTP_HOST']) &&
-      getEnvSecretByKeys(['SMTP_USER']) &&
-      getEnvSecretByKeys(['SMTP_PASS'])
-  );
-  return hasGmail || hasResend || hasSmtp;
+  const cfg = getSystemSmtpConfig();
+  const hasSmtp = Boolean(cfg.host && cfg.user && cfg.pass);
+  const hasResend = Boolean(cfg.resendApiKey);
+  return hasSmtp || hasResend;
 }
 
 export function isServerEmailConfigured(): boolean {
-  return isEnvEmailConfigured() || Boolean(syncedAdminGmailSender?.accessToken);
+  return isEnvEmailConfigured();
 }
 
 let cachedSmtpVerification: {
   verified: boolean;
   checkedAtMs: number;
   senderEmail: string;
+  host: string;
+  port: number;
   error: string | null;
 } | null = null;
 const SMTP_VERIFY_CACHE_TTL_MS = 5 * 60 * 1000;
 const SMTP_VERIFY_MIN_FORCE_INTERVAL_MS = 15 * 1000;
 
-async function verifyPermanentGmailSmtp(forceRefresh = false): Promise<{
+async function verifyPermanentSmtp(forceRefresh = false): Promise<{
   smtpVerified: boolean | null;
   smtpVerifiedAtIso: string | null;
   smtpError: string | null;
 }> {
-  const gmailAppPassword = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
-  if (!gmailAppPassword) {
+  const cfg = getSystemSmtpConfig();
+  if (!cfg.host || !cfg.user || !cfg.pass) {
     return { smtpVerified: null, smtpVerifiedAtIso: null, smtpError: null };
   }
-  const gmailUser = sanitizeHeaderValue(process.env.GMAIL_USER || DEFAULT_SYSTEM_GMAIL_USER);
   const now = Date.now();
   if (
     cachedSmtpVerification &&
-    cachedSmtpVerification.senderEmail === gmailUser &&
+    cachedSmtpVerification.senderEmail === cfg.user &&
+    cachedSmtpVerification.host === cfg.host &&
+    cachedSmtpVerification.port === cfg.port &&
     ((!forceRefresh && now - cachedSmtpVerification.checkedAtMs < SMTP_VERIFY_CACHE_TTL_MS) ||
       (forceRefresh && now - cachedSmtpVerification.checkedAtMs < SMTP_VERIFY_MIN_FORCE_INTERVAL_MS))
   ) {
@@ -908,10 +920,12 @@ async function verifyPermanentGmailSmtp(forceRefresh = false): Promise<{
 
   try {
     const transporter = nodemailer.createTransport({
-      service: 'gmail',
+      host: cfg.host,
+      port: cfg.port,
+      secure: cfg.secure,
       auth: {
-        user: gmailUser,
-        pass: gmailAppPassword,
+        user: cfg.user,
+        pass: cfg.pass,
       },
       connectionTimeout: 8000,
       greetingTimeout: 8000,
@@ -921,7 +935,9 @@ async function verifyPermanentGmailSmtp(forceRefresh = false): Promise<{
     cachedSmtpVerification = {
       verified: true,
       checkedAtMs: now,
-      senderEmail: gmailUser,
+      senderEmail: cfg.user,
+      host: cfg.host,
+      port: cfg.port,
       error: null,
     };
   } catch (err) {
@@ -929,12 +945,14 @@ async function verifyPermanentGmailSmtp(forceRefresh = false): Promise<{
     const lower = rawMsg.toLowerCase();
     const safeError =
       lower.includes('535') || lower.includes('invalid login') || lower.includes('eauth')
-        ? `Gmail rejected the GMAIL_APP_PASSWORD for ${gmailUser}. Please double-check or regenerate the 16-character App Password in your hosting Environment Variables / Secrets.`
-        : `Could not reach Gmail SMTP right now (${rawMsg.slice(0, 120)}).`;
+        ? `SMTP server (${cfg.host}:${cfg.port}) rejected the password for ${cfg.user}. Please double-check ADMIN_EMAIL_PASSWORD in Settings → Secrets / your hosting Environment Variables.`
+        : `Could not reach SMTP server ${cfg.host}:${cfg.port} right now (${rawMsg.slice(0, 120)}).`;
     cachedSmtpVerification = {
       verified: false,
       checkedAtMs: now,
-      senderEmail: gmailUser,
+      senderEmail: cfg.user,
+      host: cfg.host,
+      port: cfg.port,
       error: safeError,
     };
   }
@@ -946,17 +964,326 @@ async function verifyPermanentGmailSmtp(forceRefresh = false): Promise<{
   };
 }
 
+let cachedImapVerification: {
+  verified: boolean;
+  checkedAtMs: number;
+  user: string;
+  host: string;
+  port: number;
+  error: string | null;
+} | null = null;
+
+function createSitegroundImapClient(cfg: SystemSmtpConfig): ImapFlow {
+  const client = new ImapFlow({
+    host: cfg.imapHost,
+    port: cfg.imapPort,
+    secure: cfg.imapPort === 993,
+    auth: {
+      user: cfg.user,
+      pass: cfg.pass,
+    },
+    logger: false,
+    disableAutoIdle: true,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 12000,
+  });
+  client.on('error', () => {
+    // Handled via try/finally lifecycle around connect & commands
+  });
+  return client;
+}
+
+function stripHtmlToPlainTextServer(html: string): string {
+  if (!html) return '';
+  return html
+    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function formatImapAddressEntries(
+  entries?: Array<{ name?: string; address?: string }> | null
+): string {
+  if (!Array.isArray(entries) || entries.length === 0) return '';
+  return entries
+    .map((entry) => {
+      const addr = (entry?.address || '').trim();
+      const name = (entry?.name || '').trim();
+      if (name && addr) return `${name} <${addr}>`;
+      return addr || name;
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
+function formatImapErrorMessage(err: unknown, cfg: SystemSmtpConfig): {
+  status: number;
+  message: string;
+  authFailed: boolean;
+} {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  const authFailed =
+    lower.includes('authenticationfailed') ||
+    lower.includes('invalid credentials') ||
+    lower.includes('invalid login') ||
+    lower.includes('eauth') ||
+    lower.includes('auth');
+  if (authFailed) {
+    return {
+      status: 401,
+      authFailed: true,
+      message: `IMAP server (${cfg.imapHost}:${cfg.imapPort}) rejected the password for ${cfg.user}. Please double-check ADMIN_EMAIL_PASSWORD in Settings → Secrets / hosting Environment Variables.`,
+    };
+  }
+  return {
+    status: 502,
+    authFailed: false,
+    message: `Could not reach IMAP server ${cfg.imapHost}:${cfg.imapPort} (${raw.slice(0, 120)}).`,
+  };
+}
+
+async function resolveSitegroundImapFolders(client: ImapFlow): Promise<{
+  inboxPath: string;
+  sentPath: string | null;
+  trashPath: string | null;
+}> {
+  const mailboxes = await client.list();
+  const inboxPath =
+    mailboxes.find((m) => m.path.toUpperCase() === 'INBOX')?.path || 'INBOX';
+  const sentPath =
+    mailboxes.find((m) => m.specialUse === '\\Sent')?.path ||
+    mailboxes.find((m) =>
+      /^(INBOX[./])?(sent|sent items|sent messages|sent mail)$/i.test(m.path)
+    )?.path ||
+    null;
+  const trashPath =
+    mailboxes.find((m) => m.specialUse === '\\Trash')?.path ||
+    mailboxes.find((m) =>
+      /^(INBOX[./])?(trash|bin|deleted|deleted items|deleted messages)$/i.test(m.path)
+    )?.path ||
+    null;
+  return { inboxPath, sentPath, trashPath };
+}
+
+async function verifyPermanentImap(forceRefresh = false): Promise<{
+  imapVerified: boolean | null;
+  imapVerifiedAtIso: string | null;
+  imapError: string | null;
+}> {
+  const cfg = getSystemSmtpConfig();
+  if (!cfg.imapHost || !cfg.user || !cfg.pass) {
+    return { imapVerified: null, imapVerifiedAtIso: null, imapError: null };
+  }
+  const now = Date.now();
+  if (
+    cachedImapVerification &&
+    cachedImapVerification.user === cfg.user &&
+    cachedImapVerification.host === cfg.imapHost &&
+    cachedImapVerification.port === cfg.imapPort &&
+    ((!forceRefresh && now - cachedImapVerification.checkedAtMs < SMTP_VERIFY_CACHE_TTL_MS) ||
+      (forceRefresh && now - cachedImapVerification.checkedAtMs < SMTP_VERIFY_MIN_FORCE_INTERVAL_MS))
+  ) {
+    return {
+      imapVerified: cachedImapVerification.verified,
+      imapVerifiedAtIso: new Date(cachedImapVerification.checkedAtMs).toISOString(),
+      imapError: cachedImapVerification.error,
+    };
+  }
+
+  const client = createSitegroundImapClient(cfg);
+  try {
+    await client.connect();
+    cachedImapVerification = {
+      verified: true,
+      checkedAtMs: now,
+      user: cfg.user,
+      host: cfg.imapHost,
+      port: cfg.imapPort,
+      error: null,
+    };
+  } catch (err) {
+    const formatted = formatImapErrorMessage(err, cfg);
+    cachedImapVerification = {
+      verified: false,
+      checkedAtMs: now,
+      user: cfg.user,
+      host: cfg.imapHost,
+      port: cfg.imapPort,
+      error: formatted.message,
+    };
+  } finally {
+    await client.logout().catch(() => {
+      client.close();
+    });
+  }
+
+  return {
+    imapVerified: cachedImapVerification.verified,
+    imapVerifiedAtIso: new Date(cachedImapVerification.checkedAtMs).toISOString(),
+    imapError: cachedImapVerification.error,
+  };
+}
+
+interface ServerMailboxMessageSummary {
+  id: string;
+  mailboxPath: string;
+  uid: number;
+  threadId: string;
+  subject: string;
+  from: string;
+  to: string;
+  rawDateIso: string;
+  snippet: string;
+  bodyText: string;
+  isUnread: boolean;
+  labelIds: string[];
+}
+
+async function fetchImapMessagesFromFolder(
+  client: ImapFlow,
+  cfg: SystemSmtpConfig,
+  mailboxPath: string,
+  folderTag: 'INBOX' | 'SENT',
+  q: string,
+  limit: number
+): Promise<{ total: number; items: ServerMailboxMessageSummary[] }> {
+  const lock = await client.getMailboxLock(mailboxPath);
+  try {
+    const mailboxTotal =
+      client.mailbox && typeof client.mailbox === 'object' && 'exists' in client.mailbox
+        ? Number(client.mailbox.exists || 0)
+        : 0;
+    if (mailboxTotal <= 0) {
+      return { total: 0, items: [] };
+    }
+
+    const searchQuery = q
+      ? { or: [{ subject: q }, { from: q }, { to: q }, { text: q }] }
+      : { all: true };
+    const found = await client.search(searchQuery, { uid: true });
+    const uidList = Array.isArray(found) ? [...found].sort((a, b) => a - b) : [];
+    const targetUids = uidList.slice(-limit).reverse();
+    if (targetUids.length === 0) {
+      return { total: mailboxTotal, items: [] };
+    }
+
+    const items: ServerMailboxMessageSummary[] = [];
+    for await (const msg of client.fetch(
+      targetUids,
+      { uid: true, envelope: true, flags: true, internalDate: true, source: true },
+      { uid: true }
+    )) {
+      let subject = msg.envelope?.subject || '';
+      let from = formatImapAddressEntries(msg.envelope?.from);
+      let to = formatImapAddressEntries(msg.envelope?.to);
+      let parsedDate: Date | null =
+        msg.internalDate instanceof Date
+          ? msg.internalDate
+          : msg.envelope?.date instanceof Date
+            ? msg.envelope.date
+            : null;
+      let threadId = msg.envelope?.messageId || `${mailboxPath}::${msg.uid}`;
+      let bodyText = '';
+
+      if (msg.source) {
+        try {
+          const parsed = await simpleParser(msg.source);
+          if (parsed.subject) subject = parsed.subject;
+          if (parsed.from?.text) from = parsed.from.text;
+          if (parsed.to) {
+            const toVal = Array.isArray(parsed.to)
+              ? parsed.to.map((t) => t.text).filter(Boolean).join(', ')
+              : parsed.to.text;
+            if (toVal) to = toVal;
+          }
+          if (parsed.date instanceof Date && Number.isFinite(parsed.date.getTime())) {
+            parsedDate = parsed.date;
+          }
+          if (parsed.messageId) {
+            threadId = parsed.messageId;
+          }
+          const rawText = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+          const rawHtml = typeof parsed.html === 'string' ? stripHtmlToPlainTextServer(parsed.html) : '';
+          bodyText = rawText || rawHtml;
+        } catch {
+          // fallback cleanly to IMAP envelope metadata
+        }
+      }
+
+      const validDate =
+        parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate : new Date();
+      const isUnread = !(msg.flags && msg.flags.has('\\Seen'));
+      const cleanSnippet = bodyText.replace(/\s+/g, ' ').trim().slice(0, 160);
+
+      items.push({
+        id: `${mailboxPath}::${msg.uid}`,
+        mailboxPath,
+        uid: msg.uid,
+        threadId,
+        subject: subject.trim() || '(No Subject)',
+        from: from.trim() || 'Unknown Sender',
+        to: to.trim() || cfg.user,
+        rawDateIso: validDate.toISOString(),
+        snippet: cleanSnippet || '(No preview available)',
+        bodyText: bodyText || '(Empty message body)',
+        isUnread,
+        labelIds: [folderTag, ...(isUnread ? ['UNREAD'] : [])],
+      });
+    }
+
+    items.sort((a, b) => Date.parse(b.rawDateIso) - Date.parse(a.rawDateIso));
+    return { total: mailboxTotal, items };
+  } finally {
+    lock.release();
+  }
+}
+
+async function appendSentCopyToSitegroundImap(params: {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  replyTo?: string;
+}): Promise<void> {
+  const cfg = getSystemSmtpConfig();
+  if (!cfg.imapHost || !cfg.user || !cfg.pass) return;
+  const client = createSitegroundImapClient(cfg);
+  try {
+    await client.connect();
+    const { sentPath } = await resolveSitegroundImapFolders(client);
+    if (!sentPath) return;
+    const rawBuffer = buildMultipartMimeBuffer({
+      from: cfg.fromHeader,
+      to: params.to,
+      replyTo: params.replyTo || cfg.user,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+    });
+    await client.append(sentPath, rawBuffer, ['\\Seen'], new Date());
+  } catch {
+    // Non-fatal: outbound SMTP already succeeded
+  } finally {
+    await client.logout().catch(() => {
+      client.close();
+    });
+  }
+}
+
 export function getActiveSystemSenderEmail(): string {
-  const gmailAppPassword = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
-  if (gmailAppPassword) {
-    return sanitizeHeaderValue(process.env.GMAIL_USER || DEFAULT_SYSTEM_GMAIL_USER);
-  }
-  if (syncedAdminGmailSender?.emailAddress) {
-    return syncedAdminGmailSender.emailAddress;
-  }
-  return sanitizeHeaderValue(
-    process.env.GMAIL_USER || process.env.SMTP_USER || DEFAULT_SYSTEM_GMAIL_USER
-  );
+  return getSystemSmtpConfig().user || DEFAULT_SYSTEM_EMAIL_SENDER;
 }
 
 export async function sendSystemEmail(params: {
@@ -967,86 +1294,60 @@ export async function sendSystemEmail(params: {
   replyTo?: string;
 }): Promise<{
   delivered: boolean;
-  provider: 'gmail' | 'gmail_oauth' | 'resend' | 'smtp' | 'none';
+  provider: 'smtp' | 'resend' | 'none';
   senderEmail?: string;
   error?: string;
 }> {
-  const gmailAppPassword = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
-  const gmailUser = sanitizeHeaderValue(
-    process.env.GMAIL_USER || (gmailAppPassword ? DEFAULT_SYSTEM_GMAIL_USER : '')
-  );
-  const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
-  const smtpHost = (process.env.SMTP_HOST || '').trim();
-  const smtpUser = sanitizeHeaderValue(process.env.SMTP_USER || '');
-  const smtpPass = (process.env.SMTP_PASS || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587);
-  const defaultGmailFrom = gmailUser ? `JSC Personal Training <${gmailUser}>` : '';
-  const fromAddress = sanitizeHeaderValue(
-    process.env.SYSTEM_EMAIL_FROM ||
-      process.env.SMTP_FROM ||
-      defaultGmailFrom ||
-      smtpUser ||
-      `JSC Personal Training <${DEFAULT_SYSTEM_GMAIL_USER}>`
-  );
+  const cfg = getSystemSmtpConfig();
   const safeTo = sanitizeHeaderValue(params.to);
   const safeSubject = sanitizeHeaderValue(params.subject);
-  const safeReplyTo = params.replyTo ? sanitizeHeaderValue(params.replyTo) : undefined;
+  const safeReplyTo = params.replyTo
+    ? sanitizeHeaderValue(params.replyTo)
+    : cfg.user;
   let lastError: string | undefined;
 
-  // Priority 1: Permanent server Gmail SMTP from jsc.pt.performance@gmail.com (or custom GMAIL_USER) using GMAIL_APP_PASSWORD
-  if (gmailUser && gmailAppPassword) {
+  // Priority 1: Dedicated SiteGround SMTP (admin@jscpersonaltraining.co.uk via gukm1092.siteground.biz:465)
+  if (cfg.host && cfg.user && cfg.pass) {
     try {
       const transporter = nodemailer.createTransport({
-        service: 'gmail',
+        host: cfg.host,
+        port: cfg.port,
+        secure: cfg.secure,
         auth: {
-          user: gmailUser,
-          pass: gmailAppPassword,
+          user: cfg.user,
+          pass: cfg.pass,
         },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
       });
       await transporter.sendMail({
-        from: fromAddress,
+        from: cfg.fromHeader,
         to: safeTo,
-        replyTo: safeReplyTo || gmailUser,
+        replyTo: safeReplyTo,
         subject: safeSubject,
         html: params.html,
         text: params.text,
       });
-      return { delivered: true, provider: 'gmail', senderEmail: gmailUser };
+      return { delivered: true, provider: 'smtp', senderEmail: cfg.user };
     } catch (err) {
-      lastError = err instanceof Error ? err.message : 'Gmail SMTP delivery failed';
+      lastError = err instanceof Error ? err.message : 'SMTP delivery failed';
     }
+  } else {
+    lastError = `Mailbox password is not set yet. Add ADMIN_EMAIL_PASSWORD for ${cfg.user} (${cfg.host}:${cfg.port}) in Settings → Secrets or your hosting Environment Variables.`;
   }
 
-  // Priority 2: Google Synced account linked in the Admin Panel (jsc.pt.performance@gmail.com or synced admin Gmail)
-  if (syncedAdminGmailSender?.accessToken) {
-    const oauthResult = await sendViaSyncedAdminGmailApi({
-      to: safeTo,
-      replyTo: safeReplyTo,
-      subject: safeSubject,
-      html: params.html,
-      text: params.text,
-    });
-    if (oauthResult.delivered) {
-      return {
-        delivered: true,
-        provider: 'gmail_oauth',
-        senderEmail: oauthResult.senderEmail,
-      };
-    }
-    lastError = oauthResult.error || lastError;
-  }
-
-  // Priority 3: Resend API
-  if (resendApiKey) {
+  // Priority 2: Resend API (optional explicit fallback if RESEND_API_KEY is configured)
+  if (cfg.resendApiKey) {
     try {
       const resp = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${resendApiKey}`,
+          Authorization: `Bearer ${cfg.resendApiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          from: fromAddress,
+          from: cfg.fromHeader,
           to: [safeTo],
           reply_to: safeReplyTo,
           subject: safeSubject,
@@ -1056,7 +1357,7 @@ export async function sendSystemEmail(params: {
         signal: AbortSignal.timeout(10000),
       });
       if (resp.ok) {
-        return { delivered: true, provider: 'resend', senderEmail: fromAddress };
+        return { delivered: true, provider: 'resend', senderEmail: cfg.user };
       }
       const errText = await resp.text().catch(() => '');
       lastError = errText.slice(0, 200) || lastError;
@@ -1065,36 +1366,10 @@ export async function sendSystemEmail(params: {
     }
   }
 
-  // Priority 4: Custom SMTP
-  if (smtpHost && smtpUser && smtpPass) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port: Number.isFinite(smtpPort) ? smtpPort : 587,
-        secure: smtpPort === 465,
-        auth: {
-          user: smtpUser,
-          pass: smtpPass,
-        },
-      });
-      await transporter.sendMail({
-        from: fromAddress,
-        to: safeTo,
-        replyTo: safeReplyTo,
-        subject: safeSubject,
-        html: params.html,
-        text: params.text,
-      });
-      return { delivered: true, provider: 'smtp', senderEmail: smtpUser };
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : 'SMTP delivery failed';
-    }
-  }
-
   return {
     delivered: false,
     provider: 'none',
-    senderEmail: getActiveSystemSenderEmail(),
+    senderEmail: cfg.user,
     error: lastError,
   };
 }
@@ -1145,6 +1420,61 @@ function buildRegistrationSystemEmail(params: {
         </div>
         <p style="font-size: 12px; line-height: 1.5; color: #64748b;">
           This link and verification code expire in 30 minutes and can only be used once. If you did not request an account with JSC Personal Training, you can safely ignore this email.
+        </p>
+      </div>
+    `,
+  };
+}
+
+function buildRegistrationCompletedWelcomeEmail(params: {
+  displayName: string;
+  email: string;
+  hasActive7DayTrial: boolean;
+  appUrl: string;
+}): { subject: string; html: string; text: string } {
+  const safeName = escapeHtml(params.displayName);
+  const safeEmail = escapeHtml(params.email);
+  const safeUrl = escapeHtml(params.appUrl);
+  return {
+    subject: 'Welcome to JSC Personal Training — Registration Confirmed',
+    text: [
+      `Hi ${params.displayName},`,
+      '',
+      `Your JSC Personal Training account (${params.email}) is now active and your password has been saved.`,
+      ...(params.hasActive7DayTrial
+        ? [
+            '',
+            'Your 7-Day Free Access to the AI Meal Scanner and AI Meal Planner is now unlocked.',
+          ]
+        : []),
+      '',
+      `Sign in anytime here: ${params.appUrl}`,
+      '',
+      'Best regards,',
+      'Jake Collett · JSC Personal Training',
+      'admin@jscpersonaltraining.co.uk',
+    ].join('\n'),
+    html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #e11d48; font-weight: 700; margin: 0 0 8px;">JSC Personal Training · Registration Confirmed</p>
+        <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f172a;">Welcome to JSC Personal Training, ${safeName}!</h2>
+        <p style="font-size: 14px; line-height: 1.6; color: #334155;">
+          Your registration for <strong style="font-family: ui-monospace, monospace;">${safeEmail}</strong> is complete and your account is ready.
+        </p>
+        ${
+          params.hasActive7DayTrial
+            ? `<div style="margin: 16px 0; padding: 12px 14px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; font-size: 13px; line-height: 1.5; color: #065f46;">
+                 <strong>7-Day Free Access Unlocked:</strong> You now have 7 days of free access to the <strong>AI Meal Scanner</strong> and <strong>AI Meal Planner</strong>.
+               </div>`
+            : ''
+        }
+        <p style="margin: 24px 0;">
+          <a href="${safeUrl}" style="display: inline-block; background: #0f172a; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 12px 22px; border-radius: 8px;">
+            Open JSC Personal Training
+          </a>
+        </p>
+        <p style="font-size: 12px; line-height: 1.5; color: #64748b;">
+          Sent from admin@jscpersonaltraining.co.uk · Reply to this email anytime if you need help getting started.
         </p>
       </div>
     `,
@@ -1477,6 +1807,15 @@ export function registerAuthRoutes(app: Express): void {
       ...emailContent,
     });
 
+    if (delivery.delivered && delivery.provider === 'smtp') {
+      void appendSentCopyToSitegroundImap({
+        to: email,
+        subject: emailContent.subject,
+        text: emailContent.text,
+        html: emailContent.html,
+      });
+    }
+
     res.status(200).json({
       ok: true,
       email,
@@ -1602,7 +1941,7 @@ export function registerAuthRoutes(app: Express): void {
   });
 
   // Step 2 of Registration: Verify email token + set user's chosen password (entered twice)
-  app.post('/api/auth/register-complete', (req: Request, res: Response) => {
+  app.post('/api/auth/register-complete', async (req: Request, res: Response) => {
     const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const confirmPassword =
@@ -1718,11 +2057,40 @@ export function registerAuthRoutes(app: Express): void {
       typeof account.freeTrialExpiresAt === 'number' &&
       account.freeTrialExpiresAt > now;
 
+    // Send permanent confirmation / welcome email from admin@jscpersonaltraining.co.uk when registration finishes
+    const appUrl = resolveAppBaseUrl(req);
+    const welcomeEmail = buildRegistrationCompletedWelcomeEmail({
+      displayName: account.displayName,
+      email: account.email,
+      hasActive7DayTrial,
+      appUrl,
+    });
+    let welcomeEmailSent = false;
+    try {
+      const welcomeDelivery = await sendSystemEmail({
+        to: account.email,
+        ...welcomeEmail,
+      });
+      welcomeEmailSent = welcomeDelivery.delivered;
+      if (welcomeDelivery.delivered && welcomeDelivery.provider === 'smtp') {
+        void appendSentCopyToSitegroundImap({
+          to: account.email,
+          subject: welcomeEmail.subject,
+          text: welcomeEmail.text,
+          html: welcomeEmail.html,
+        });
+      }
+    } catch {
+      // Non-fatal: account creation and login still succeed
+    }
+
     setSessionCookie(req, res, sessionToken);
     res.status(200).json({
       ok: true,
       token: sessionToken,
       isNewRegistration: true,
+      welcomeEmailSent,
+      senderEmail: getActiveSystemSenderEmail(),
       user: userPayload,
       message: hasActive7DayTrial
         ? `Welcome ${account.displayName}! Your password is set and you now have 7 days of free access to the AI Meal Scanner and AI Meal Planner.`
@@ -1902,35 +2270,53 @@ export function registerAuthRoutes(app: Express): void {
   });
 
   // =========================================================================
-  // Admin Panel Google Synced Account -> Automated Registration Email Relay
+  // Admin Email Hub (Permanent admin@jscpersonaltraining.co.uk IMAP + SMTP)
   // =========================================================================
   app.get('/api/admin/gmail-sender-bridge/status', async (req: Request, res: Response) => {
     const remainingMinutes = getSyncedBridgeRemainingMinutes();
     if (syncedAdminGmailSender && remainingMinutes <= 0) {
       syncedAdminGmailSender = null;
     }
+    const cfg = getSystemSmtpConfig();
     const envConfigured = isEnvEmailConfigured();
+    const imapConfigured = Boolean(cfg.imapHost && cfg.user && cfg.pass);
     const forceVerify = String(req.query.verify || '') === '1';
-    const smtpCheck = envConfigured
-      ? await verifyPermanentGmailSmtp(forceVerify)
-      : { smtpVerified: null, smtpVerifiedAtIso: null, smtpError: null };
+
+    const [smtpCheck, imapCheck] = await Promise.all([
+      envConfigured
+        ? verifyPermanentSmtp(forceVerify)
+        : Promise.resolve({ smtpVerified: null, smtpVerifiedAtIso: null, smtpError: null }),
+      imapConfigured
+        ? verifyPermanentImap(forceVerify)
+        : Promise.resolve({ imapVerified: null, imapVerifiedAtIso: null, imapError: null }),
+    ]);
+
+    const permanentActive =
+      envConfigured && smtpCheck.smtpVerified !== false && imapCheck.imapVerified !== false;
+
     res.status(200).json({
-      connected: Boolean(syncedAdminGmailSender?.accessToken),
-      permanentMode: envConfigured && smtpCheck.smtpVerified !== false,
-      emailAddress:
-        syncedAdminGmailSender?.emailAddress ||
-        (envConfigured ? getActiveSystemSenderEmail() : null),
+      connected: Boolean(syncedAdminGmailSender?.accessToken) || permanentActive,
+      permanentMode: permanentActive,
+      emailAddress: envConfigured ? cfg.user : null,
       linkedAtIso: syncedAdminGmailSender
         ? new Date(syncedAdminGmailSender.linkedAtMs).toISOString()
-        : null,
+        : imapCheck.imapVerifiedAtIso || smtpCheck.smtpVerifiedAtIso,
       expiresInMinutes: syncedAdminGmailSender ? remainingMinutes : 0,
       envEmailConfigured: envConfigured,
+      imapConfigured,
       smtpVerified: smtpCheck.smtpVerified,
       smtpVerifiedAtIso: smtpCheck.smtpVerifiedAtIso,
       smtpError: smtpCheck.smtpError,
+      imapVerified: imapCheck.imapVerified,
+      imapVerifiedAtIso: imapCheck.imapVerifiedAtIso,
+      imapError: imapCheck.imapError,
+      smtpHost: cfg.host,
+      smtpPort: cfg.port,
+      imapHost: cfg.imapHost,
+      imapPort: cfg.imapPort,
       serverEmailConfigured: isServerEmailConfigured(),
       activeSenderEmail: getActiveSystemSenderEmail(),
-      defaultSenderEmail: DEFAULT_SYSTEM_GMAIL_USER,
+      defaultSenderEmail: DEFAULT_SYSTEM_EMAIL_SENDER,
     });
   });
 
@@ -1949,7 +2335,7 @@ export function registerAuthRoutes(app: Express): void {
     if (!verified.valid || !verified.emailAddress) {
       res.status(403).json({
         ok: false,
-        error: verified.error || 'Unable to verify authorized admin Gmail account.',
+        error: verified.error || 'Unable to verify authorized Google Calendar account.',
       });
       return;
     }
@@ -1965,14 +2351,14 @@ export function registerAuthRoutes(app: Express): void {
       ok: true,
       connected: true,
       permanentMode: envConfigured,
-      emailAddress: syncedAdminGmailSender.emailAddress,
+      emailAddress: getActiveSystemSenderEmail(),
       linkedAtIso: new Date(syncedAdminGmailSender.linkedAtMs).toISOString(),
       expiresInMinutes: getSyncedBridgeRemainingMinutes(),
       envEmailConfigured: envConfigured,
-      serverEmailConfigured: true,
+      serverEmailConfigured: isServerEmailConfigured(),
       activeSenderEmail: getActiveSystemSenderEmail(),
-      defaultSenderEmail: DEFAULT_SYSTEM_GMAIL_USER,
-      message: `Automated registration & password-setup emails are now active and will send from ${syncedAdminGmailSender.emailAddress}.`,
+      defaultSenderEmail: DEFAULT_SYSTEM_EMAIL_SENDER,
+      message: `Google Calendar connected (${verified.emailAddress}). Automated and admin email continues permanently via ${getActiveSystemSenderEmail()}.`,
     });
   });
 
@@ -1981,7 +2367,7 @@ export function registerAuthRoutes(app: Express): void {
     if (!authCheck.authorized) {
       res.status(403).json({
         ok: false,
-        error: authCheck.error || 'Only authorized admins can disconnect the email relay.',
+        error: authCheck.error || 'Only authorized admins can disconnect the Google session.',
       });
       return;
     }
@@ -1990,146 +2376,145 @@ export function registerAuthRoutes(app: Express): void {
     const envConfigured = isEnvEmailConfigured();
     res.status(200).json({
       ok: true,
-      connected: false,
+      connected: envConfigured,
       permanentMode: envConfigured,
       emailAddress: envConfigured ? getActiveSystemSenderEmail() : null,
       expiresInMinutes: 0,
       envEmailConfigured: envConfigured,
       serverEmailConfigured: isServerEmailConfigured(),
       activeSenderEmail: getActiveSystemSenderEmail(),
-      defaultSenderEmail: DEFAULT_SYSTEM_GMAIL_USER,
+      defaultSenderEmail: DEFAULT_SYSTEM_EMAIL_SENDER,
     });
   });
 
-  // Authenticated Admin Gmail Inbox/Sent proxy using the server-held synced admin token
+  // Permanent Admin Email Inbox/Sent Sync via SiteGround IMAP (admin@jscpersonaltraining.co.uk, port 993)
   app.get('/api/admin/gmail-sender-bridge/messages', async (req: Request, res: Response) => {
     const authCheck = await authorizeAdminRequest(req);
     if (!authCheck.authorized) {
       res.status(403).json({
         ok: false,
-        error: authCheck.error || 'Only authorized admins can read Gmail messages.',
+        error: authCheck.error || 'Only authorized admins can read mailbox messages.',
       });
       return;
     }
 
-    if (authCheck.googleAccessToken && authCheck.emailAddress) {
-      syncedAdminGmailSender = {
-        accessToken: authCheck.googleAccessToken,
-        emailAddress: authCheck.emailAddress,
-        linkedAtMs: Date.now(),
-      };
-    }
-
-    const activeToken = authCheck.googleAccessToken || syncedAdminGmailSender?.accessToken;
-    if (!activeToken) {
-      res.status(401).json({
+    const cfg = getSystemSmtpConfig();
+    if (!cfg.imapHost || !cfg.user || !cfg.pass) {
+      res.status(503).json({
         ok: false,
-        needsGoogleReconnect: true,
-        error:
-          'Live Gmail Inbox session expired. Click Sign in with Google to view inbox messages (permanent SMTP sending remains active if GMAIL_APP_PASSWORD is set).',
+        needsSecretSetup: true,
+        emailAddress: cfg.user,
+        imapHost: cfg.imapHost,
+        imapPort: cfg.imapPort,
+        smtpHost: cfg.host,
+        smtpPort: cfg.port,
+        error: `Add ADMIN_EMAIL_PASSWORD for ${cfg.user} (${cfg.imapHost}:${cfg.imapPort}) in Settings → Secrets or hosting Environment Variables to sync your permanent Inbox & Sent messages.`,
       });
       return;
     }
 
     const rawFolder = String(req.query.folder || 'INBOX').toUpperCase();
     const folder = rawFolder === 'SENT' || rawFolder === 'ALL' ? rawFolder : 'INBOX';
-    const q = String(req.query.q || '').trim().slice(0, 200);
+    const q = String(req.query.q || '')
+      .replace(/[\r\n]+/g, ' ')
+      .trim()
+      .slice(0, 120);
 
+    const client = createSitegroundImapClient(cfg);
     try {
-      const profileRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
-        headers: { Authorization: `Bearer ${activeToken}` },
-        signal: AbortSignal.timeout(10000),
-      });
+      await client.connect();
+      const { inboxPath, sentPath } = await resolveSitegroundImapFolders(client);
 
-      if (profileRes.status === 401 || profileRes.status === 403) {
-        if (!authCheck.googleAccessToken) {
-          syncedAdminGmailSender = null;
+      let messagesTotal = 0;
+      let resolvedMessages: ServerMailboxMessageSummary[] = [];
+
+      if (folder === 'INBOX') {
+        const inboxRes = await fetchImapMessagesFromFolder(
+          client,
+          cfg,
+          inboxPath,
+          'INBOX',
+          q,
+          15
+        );
+        messagesTotal = inboxRes.total;
+        resolvedMessages = inboxRes.items;
+      } else if (folder === 'SENT') {
+        if (sentPath) {
+          const sentRes = await fetchImapMessagesFromFolder(
+            client,
+            cfg,
+            sentPath,
+            'SENT',
+            q,
+            15
+          );
+          messagesTotal = sentRes.total;
+          resolvedMessages = sentRes.items;
         }
-        res.status(401).json({
-          ok: false,
-          needsGoogleReconnect: true,
-          error:
-            'Google Gmail session expired (Google OAuth sessions last 60 minutes). Click Sign in with Google to refresh live Inbox access.',
-        });
-        return;
+      } else {
+        const inboxRes = await fetchImapMessagesFromFolder(
+          client,
+          cfg,
+          inboxPath,
+          'INBOX',
+          q,
+          10
+        );
+        const sentRes =
+          sentPath && sentPath !== inboxPath
+            ? await fetchImapMessagesFromFolder(client, cfg, sentPath, 'SENT', q, 10)
+            : { total: 0, items: [] as ServerMailboxMessageSummary[] };
+        messagesTotal = inboxRes.total + sentRes.total;
+        resolvedMessages = [...inboxRes.items, ...sentRes.items]
+          .sort((a, b) => Date.parse(b.rawDateIso) - Date.parse(a.rawDateIso))
+          .slice(0, 15);
       }
 
-      const profileData = profileRes.ok
-        ? ((await profileRes.json().catch(() => ({}))) as {
-            emailAddress?: string;
-            messagesTotal?: number;
-          })
-        : {};
-
-      const params = new URLSearchParams({ maxResults: '15' });
-      if (folder !== 'ALL') {
-        params.set('labelIds', folder);
-      }
-      if (q) {
-        params.set('q', q);
-      }
-
-      const listRes = await fetch(
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages?${params.toString()}`,
-        {
-          headers: { Authorization: `Bearer ${activeToken}` },
-          signal: AbortSignal.timeout(10000),
-        }
-      );
-
-      if (!listRes.ok) {
-        res.status(502).json({
-          ok: false,
-          error: `Could not load Gmail messages (HTTP ${listRes.status}).`,
-        });
-        return;
-      }
-
-      const listData = (await listRes.json().catch(() => ({}))) as {
-        messages?: Array<{ id: string; threadId: string }>;
+      cachedImapVerification = {
+        verified: true,
+        checkedAtMs: Date.now(),
+        user: cfg.user,
+        host: cfg.imapHost,
+        port: cfg.imapPort,
+        error: null,
       };
-      const rawRefs = listData.messages || [];
-
-      const details = await Promise.all(
-        rawRefs.slice(0, 12).map(async (ref) => {
-          try {
-            const detailRes = await fetch(
-              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
-                ref.id
-              )}?format=full`,
-              {
-                headers: { Authorization: `Bearer ${activeToken}` },
-                signal: AbortSignal.timeout(10000),
-              }
-            );
-            if (!detailRes.ok) return null;
-            return await detailRes.json();
-          } catch {
-            return null;
-          }
-        })
-      );
 
       res.status(200).json({
         ok: true,
-        emailAddress:
-          profileData.emailAddress ||
-          syncedAdminGmailSender?.emailAddress ||
-          DEFAULT_SYSTEM_GMAIL_USER,
-        messagesTotal:
-          typeof profileData.messagesTotal === 'number' ? profileData.messagesTotal : null,
-        messages: details.filter(Boolean),
-        expiresInMinutes: getSyncedBridgeRemainingMinutes(),
+        permanentMode: true,
+        provider: 'imap',
+        emailAddress: cfg.user,
+        imapHost: cfg.imapHost,
+        imapPort: cfg.imapPort,
+        messagesTotal,
+        messages: resolvedMessages,
       });
     } catch (err) {
-      res.status(502).json({
+      const formatted = formatImapErrorMessage(err, cfg);
+      if (formatted.authFailed) {
+        cachedImapVerification = {
+          verified: false,
+          checkedAtMs: Date.now(),
+          user: cfg.user,
+          host: cfg.imapHost,
+          port: cfg.imapPort,
+          error: formatted.message,
+        };
+      }
+      res.status(formatted.status).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to reach Gmail API.',
+        imapError: formatted.message,
+        error: formatted.message,
+      });
+    } finally {
+      await client.logout().catch(() => {
+        client.close();
       });
     }
   });
 
-  // Authenticated Admin Compose & Send Email via permanent SMTP (jsc.pt.performance@gmail.com) or synced Gmail bridge
+  // Authenticated Admin Compose & Send Email strictly via SiteGround SMTP (admin@jscpersonaltraining.co.uk)
   app.post('/api/admin/gmail-sender-bridge/send-email', async (req: Request, res: Response) => {
     const authCheck = await authorizeAdminRequest(req);
     if (!authCheck.authorized) {
@@ -2140,19 +2525,9 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
-    if (authCheck.googleAccessToken && authCheck.emailAddress) {
-      syncedAdminGmailSender = {
-        accessToken: authCheck.googleAccessToken,
-        emailAddress: authCheck.emailAddress,
-        linkedAtMs: Date.now(),
-      };
-    }
-
     const to = normalizeEmail(req.body?.to);
     const subject = sanitizeHeaderValue(String(req.body?.subject || '')).slice(0, 200);
     const bodyText = String(req.body?.body || '').trim().slice(0, 20000);
-    const rawThreadId = typeof req.body?.threadId === 'string' ? req.body.threadId.trim() : '';
-    const threadId = /^[a-zA-Z0-9_-]{4,128}$/.test(rawThreadId) ? rawThreadId : undefined;
 
     if (!isValidEmail(to)) {
       res.status(400).json({ ok: false, error: 'Please enter a valid recipient email address.' });
@@ -2165,47 +2540,6 @@ export function registerAuthRoutes(app: Express): void {
     if (!bodyText) {
       res.status(400).json({ ok: false, error: 'Please enter an email message body.' });
       return;
-    }
-
-    // If replying inside a Gmail thread and the Google OAuth bridge is active, send via Gmail API to preserve threadId
-    const activeOauthToken = authCheck.googleAccessToken || syncedAdminGmailSender?.accessToken;
-    if (threadId && activeOauthToken) {
-      const senderAddr = syncedAdminGmailSender?.emailAddress || DEFAULT_SYSTEM_GMAIL_USER;
-      const htmlBody = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;color:#0f172a;white-space:pre-wrap;">${escapeHtml(bodyText)}</div>`;
-      const raw = buildMultipartMimeBase64Url({
-        from: `JSC Personal Training <${senderAddr}>`,
-        to,
-        replyTo: senderAddr,
-        subject,
-        text: bodyText,
-        html: htmlBody,
-      });
-      try {
-        const sendRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${activeOauthToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ raw, threadId }),
-          signal: AbortSignal.timeout(12000),
-        });
-        if (sendRes.ok) {
-          res.status(200).json({
-            ok: true,
-            delivered: true,
-            provider: 'gmail_oauth',
-            senderEmail: senderAddr,
-            message: `Reply "${subject}" sent to ${to} via ${senderAddr}!`,
-          });
-          return;
-        }
-        if (sendRes.status === 401 || sendRes.status === 403) {
-          syncedAdminGmailSender = null;
-        }
-      } catch {
-        // fall through to sendSystemEmail
-      }
     }
 
     const htmlBody = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;color:#0f172a;white-space:pre-wrap;">${escapeHtml(bodyText)}</div>`;
@@ -2222,9 +2556,19 @@ export function registerAuthRoutes(app: Express): void {
         delivered: false,
         error:
           delivery.error ||
-          'No active email sender is connected. Sign in with Google (jsc.pt.performance@gmail.com) or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets for permanent 24/7 sending.',
+          `Email delivery is not configured yet. Add ADMIN_EMAIL_PASSWORD for ${getActiveSystemSenderEmail()} (${DEFAULT_SMTP_HOST}:${DEFAULT_SMTP_PORT}) in Settings → Secrets or your hosting Environment Variables.`,
       });
       return;
+    }
+
+    // Best-effort copy into IMAP Sent folder so outbound emails appear under Sent immediately
+    if (delivery.provider === 'smtp') {
+      await appendSentCopyToSitegroundImap({
+        to,
+        subject,
+        text: bodyText,
+        html: htmlBody,
+      });
     }
 
     const senderUsed = delivery.senderEmail || getActiveSystemSenderEmail();
@@ -2237,7 +2581,7 @@ export function registerAuthRoutes(app: Express): void {
     });
   });
 
-  // Authenticated Admin Gmail Trash proxy
+  // Authenticated Admin IMAP Move-to-Trash for admin@jscpersonaltraining.co.uk
   app.post('/api/admin/gmail-sender-bridge/trash', async (req: Request, res: Response) => {
     const authCheck = await authorizeAdminRequest(req);
     if (!authCheck.authorized) {
@@ -2248,56 +2592,60 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
-    const messageId = String(req.body?.messageId || '').trim();
-    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(messageId)) {
-      res.status(400).json({ ok: false, error: 'Invalid Gmail message ID.' });
-      return;
-    }
-
-    const activeToken = authCheck.googleAccessToken || syncedAdminGmailSender?.accessToken;
-    if (!activeToken) {
-      res.status(401).json({
+    const cfg = getSystemSmtpConfig();
+    if (!cfg.imapHost || !cfg.user || !cfg.pass) {
+      res.status(503).json({
         ok: false,
-        needsGoogleReconnect: true,
-        error: 'Google Gmail session expired. Please Sign in with Google to manage Inbox items.',
+        needsSecretSetup: true,
+        error: `Add ADMIN_EMAIL_PASSWORD for ${cfg.user} (${cfg.imapHost}:${cfg.imapPort}) in Settings → Secrets to manage Inbox items.`,
       });
       return;
     }
 
+    const rawMessageId = String(req.body?.messageId || '').trim();
+    const sepIdx = rawMessageId.lastIndexOf('::');
+    const requestedFolder = sepIdx > 0 ? rawMessageId.slice(0, sepIdx) : '';
+    const uidStr = sepIdx > 0 ? rawMessageId.slice(sepIdx + 2) : '';
+    const parsedUid = /^\d{1,12}$/.test(uidStr) ? Number(uidStr) : 0;
+
+    if (!requestedFolder || !Number.isInteger(parsedUid) || parsedUid <= 0) {
+      res.status(400).json({ ok: false, error: 'Invalid mailbox message ID.' });
+      return;
+    }
+
+    const client = createSitegroundImapClient(cfg);
     try {
-      const trashRes = await fetch(
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(
-          messageId
-        )}/trash`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${activeToken}` },
-          signal: AbortSignal.timeout(10000),
-        }
+      await client.connect();
+      const { inboxPath, sentPath, trashPath } = await resolveSitegroundImapFolders(client);
+      const allowedFolders = new Set(
+        [inboxPath, sentPath, trashPath].filter((f): f is string => Boolean(f))
       );
-      if (trashRes.status === 401 || trashRes.status === 403) {
-        if (!authCheck.googleAccessToken) {
-          syncedAdminGmailSender = null;
+      if (!allowedFolders.has(requestedFolder)) {
+        res.status(400).json({ ok: false, error: 'Invalid or unsupported mailbox folder.' });
+        return;
+      }
+
+      const lock = await client.getMailboxLock(requestedFolder);
+      try {
+        if (trashPath && requestedFolder !== trashPath) {
+          await client.messageMove(String(parsedUid), trashPath, { uid: true });
+        } else {
+          await client.messageDelete(String(parsedUid), { uid: true });
         }
-        res.status(401).json({
-          ok: false,
-          needsGoogleReconnect: true,
-          error: 'Google Gmail session expired. Please Sign in with Google again.',
-        });
-        return;
+      } finally {
+        lock.release();
       }
-      if (!trashRes.ok) {
-        res.status(502).json({
-          ok: false,
-          error: `Could not move email to trash (HTTP ${trashRes.status}).`,
-        });
-        return;
-      }
+
       res.status(200).json({ ok: true });
     } catch (err) {
-      res.status(502).json({
+      const formatted = formatImapErrorMessage(err, cfg);
+      res.status(formatted.status).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to move email to Trash.',
+        error: formatted.message,
+      });
+    } finally {
+      await client.logout().catch(() => {
+        client.close();
       });
     }
   });
@@ -2321,9 +2669,7 @@ export function registerAuthRoutes(app: Express): void {
       };
     }
 
-    const recipientEmail = normalizeEmail(
-      req.body?.to || authCheck.emailAddress || syncedAdminGmailSender?.emailAddress || ADMIN_EMAIL
-    );
+    const recipientEmail = normalizeEmail(req.body?.to || getActiveSystemSenderEmail());
     if (!isValidEmail(recipientEmail)) {
       res.status(400).json({ ok: false, error: 'Please provide a valid recipient email address.' });
       return;
@@ -2378,9 +2724,18 @@ export function registerAuthRoutes(app: Express): void {
         senderEmail: delivery.senderEmail || getActiveSystemSenderEmail(),
         error:
           delivery.error ||
-          'No active email relay is connected yet. Connect Gmail in the Admin Panel or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets.',
+          `Email relay is not active yet. Add ADMIN_EMAIL_PASSWORD for ${getActiveSystemSenderEmail()} (${DEFAULT_SMTP_HOST}:${DEFAULT_SMTP_PORT}) in Settings → Secrets or your hosting Environment Variables.`,
       });
       return;
+    }
+
+    if (delivery.provider === 'smtp') {
+      await appendSentCopyToSitegroundImap({
+        to: recipientEmail,
+        subject: emailContent.subject,
+        text: emailContent.text,
+        html: emailContent.html,
+      });
     }
 
     res.status(200).json({

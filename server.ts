@@ -7,7 +7,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import crypto from 'crypto';
 import { registerMealTrackerProRoutes } from './server/mealTrackerProEngine';
 import {
-  DEFAULT_SYSTEM_GMAIL_USER,
+  DEFAULT_SYSTEM_EMAIL_SENDER,
   escapeHtml,
   getCoreAuthSecretsStatus,
   registerAuthRoutes,
@@ -3550,16 +3550,24 @@ Return ONLY valid JSON matching this exact structure:
   });
 
   // =========================================================================
-  // Booking Confirmation Email Dispatch (Supports jsc.pt.performance@gmail.com & configured sender)
+  // Booking Confirmation Email Dispatch (Sends from admin@jscpersonaltraining.co.uk)
   // =========================================================================
   app.post('/api/bookings/send-confirmation-email', async (req, res) => {
     try {
       const body = req.body || {};
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      const rawSender = String(body.senderEmail || DEFAULT_SYSTEM_GMAIL_USER).trim();
-      const safeSenderEmail = emailRegex.test(rawSender) ? rawSender : DEFAULT_SYSTEM_GMAIL_USER;
+      const rawSender = String(body.senderEmail || DEFAULT_SYSTEM_EMAIL_SENDER).trim();
+      const safeSenderEmail =
+        emailRegex.test(rawSender) &&
+        rawSender.toLowerCase() !== 'jsc.pt.performance@gmail.com'
+          ? rawSender
+          : DEFAULT_SYSTEM_EMAIL_SENDER;
       const rawReplyTo = String(body.replyToEmail || safeSenderEmail).trim();
-      const safeReplyToEmail = emailRegex.test(rawReplyTo) ? rawReplyTo : safeSenderEmail;
+      const safeReplyToEmail =
+        emailRegex.test(rawReplyTo) &&
+        rawReplyTo.toLowerCase() !== 'jsc.pt.performance@gmail.com'
+          ? rawReplyTo
+          : safeSenderEmail;
 
       const clientEmail = String(body.clientEmail || '').trim();
       if (!emailRegex.test(clientEmail)) {
@@ -3620,7 +3628,7 @@ Return ONLY valid JSON matching this exact structure:
       res.status(200).json({
         ok: true,
         deliveryStatus: 'logged_awaiting_smtp',
-        senderEmail: DEFAULT_SYSTEM_GMAIL_USER,
+        senderEmail: DEFAULT_SYSTEM_EMAIL_SENDER,
       });
     }
   });

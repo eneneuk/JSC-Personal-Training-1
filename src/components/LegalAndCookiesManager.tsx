@@ -177,7 +177,7 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
             </h1>
             <p className="text-xs text-slate-500">
               Last Updated: {LAST_UPDATED_LABEL} · Address: 10 Park Road, Raunds, Northamptonshire
-              NN9 6JL · Contact: jsc.pt.performance@gmail.com · Tel: 07425 252 351
+              NN9 6JL · Contact: admin@jscpersonaltraining.co.uk · Tel: 07425 252 351
             </p>
           </header>
 
@@ -238,10 +238,10 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
                 with reasonable advance notice to active subscribers. Subscriptions may be cancelled
                 prior to renewal by contacting us at{' '}
                 <a
-                  href="mailto:jsc.pt.performance@gmail.com"
+                  href="mailto:admin@jscpersonaltraining.co.uk"
                   className="text-rose-700 underline hover:text-rose-800"
                 >
-                  jsc.pt.performance@gmail.com
+                  admin@jscpersonaltraining.co.uk
                 </a>
                 .
               </p>
@@ -305,7 +305,7 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
             </h1>
             <p className="text-xs text-slate-500">
               Last Updated: {LAST_UPDATED_LABEL} · Data Controller: JSC PT &amp; Performance, 10
-              Park Road, Raunds NN9 6JL · Contact: jsc.pt.performance@gmail.com
+              Park Road, Raunds NN9 6JL · Contact: admin@jscpersonaltraining.co.uk
             </p>
           </header>
 
@@ -425,10 +425,10 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
               <p>
                 To exercise any right, email{' '}
                 <a
-                  href="mailto:jsc.pt.performance@gmail.com"
+                  href="mailto:admin@jscpersonaltraining.co.uk"
                   className="text-rose-700 underline hover:text-rose-800"
                 >
-                  jsc.pt.performance@gmail.com
+                  admin@jscpersonaltraining.co.uk
                 </a>{' '}
                 or write to JSC PT &amp; Performance, 10 Park Road, Raunds, Northamptonshire NN9 6JL.
               </p>
@@ -515,10 +515,10 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
                 If you have questions about how cookies or browser storage are used on{' '}
                 <strong>jscpersonaltraining.co.uk</strong>, contact us at{' '}
                 <a
-                  href="mailto:jsc.pt.performance@gmail.com"
+                  href="mailto:admin@jscpersonaltraining.co.uk"
                   className="text-rose-700 underline hover:text-rose-800"
                 >
-                  jsc.pt.performance@gmail.com
+                  admin@jscpersonaltraining.co.uk
                 </a>{' '}
                 or call 07425 252 351.
               </p>

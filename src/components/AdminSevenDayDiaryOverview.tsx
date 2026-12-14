@@ -155,7 +155,7 @@ export const AdminSevenDayDiaryOverview: React.FC<AdminSevenDayDiaryOverviewProp
     setOpenMobileDayIso(null);
   }, [windowStartIso]);
 
-  // Sender email settings state (allows Admin to configure JSC PT & Performance Gmail address; defaults to jsc.pt.performance@gmail.com)
+  // Sender email settings state (defaults to admin@jscpersonaltraining.co.uk)
   const [senderConfig, setSenderConfig] = useState(() => loadBookingSenderEmailConfig());
   const [senderInputEmail, setSenderInputEmail] = useState(
     () => loadBookingSenderEmailConfig().senderEmail
@@ -1636,7 +1636,7 @@ export const AdminSevenDayDiaryOverview: React.FC<AdminSevenDayDiaryOverviewProp
             <p className="text-xs text-slate-600 mt-0.5">
               Every session booking sends a confirmation email to the client from{' '}
               <code className="font-mono font-bold text-slate-900">{senderConfig.senderEmail}</code>.
-              You can use <code className="font-mono font-bold text-slate-900">jsc.pt.performance@gmail.com</code>{' '}
+              You can use <code className="font-mono font-bold text-slate-900">admin@jscpersonaltraining.co.uk</code>{' '}
               or enter another email address below.
             </p>
           </div>
@@ -1649,7 +1649,7 @@ export const AdminSevenDayDiaryOverview: React.FC<AdminSevenDayDiaryOverviewProp
               type="email"
               value={senderInputEmail}
               onChange={(e) => setSenderInputEmail(e.target.value)}
-              placeholder="e.g. jsc.pt.performance@gmail.com"
+              placeholder="e.g. admin@jscpersonaltraining.co.uk"
               className="w-full sm:w-72 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-slate-900"
             />
             <button
