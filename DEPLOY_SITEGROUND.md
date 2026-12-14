@@ -73,12 +73,23 @@ In your SiteGround Node.js Project settings, open **Environment Variables** and 
 
 1. Click **Deploy** in SiteGround. SiteGround will run `npm install`, `npm run build`, and `npm start`.
 2. If a deploy fails, open **Site Tools → Node.js → Logs → View build log** and scroll just above the failure line to see the exact `npm` / `vite` error.
-3. Open `https://YOUR-DOMAIN/api/health` — confirm you see `{"ok":true,"environment":"production",...,"geminiConfigured":true}`. If `geminiConfigured` is `false`, check `GEMINI_API_KEY` in SiteGround **Environment Variables** (make sure there are no surrounding quotes) and ensure your key has **no HTTP-referrer restrictions** (server-side calls do not send a website Referer header).
+3. Open `https://YOUR-DOMAIN/api/health` — confirm you see `{"ok":true,"environment":"production",...,"geminiConfigured":true,"authSecretsConfigured":{"adminTrainerConfigured":true,"developerAdminConfigured":true,"paidMemberConfigured":true,...}}`. If `geminiConfigured` is `false`, check `GEMINI_API_KEY` in SiteGround **Environment Variables** (make sure there are no surrounding quotes) and ensure your key has **no HTTP-referrer restrictions** (server-side calls do not send a website Referer header).
 4. Test sign-in, AI Meal Scanner, AI Meal Planner (with dish images), and booking confirmation emails.
 
 ---
 
-## Step 5: Connect Your Domain, SSL, External Allowlists & Google Search Console
+## Step 5: Why AI Studio Secrets Are Not Pushed via GitHub (and How They Stay Active Across GitHub Updates)
+
+- **Why login/AI Secrets aren't included when pushing to GitHub:** Passwords and API keys saved in **AI Studio → Settings → Secrets** live **only** inside AI Studio's preview server. By design, they are **never** written into your code or pushed to GitHub (especially important because public GitHub repositories expose commit history to anyone on the internet).
+- **How to keep Secrets working across every future GitHub push on SiteGround:**
+  1. Add `ADMIN_TRAINER_PASSWORD`, `DEVELOPER_ADMIN_PASSWORD`, `PAID_MEMBER_PASSWORD`, `GEMINI_API_KEY`, `AUTH_SESSION_SECRET`, `GMAIL_USER`, and `GMAIL_APP_PASSWORD` **once** inside **SiteGround → Websites → Node.js Projects → Environment Variables** (never inside `.env` committed to Git).
+  2. Every future time you push code updates from GitHub to SiteGround, SiteGround automatically injects those saved **Environment Variables** into your live app without overwriting them.
+  3. **Optional Persistent Data Folder (`DATA_DIR`):** If you want accounts claimed/registered directly in the live web app (`auth-users.json`) and usage quotas to persist outside SiteGround's build folder across GitHub redeploys, set `DATA_DIR` in SiteGround Environment Variables (for example, `../jscpt-persistent-data`).
+  4. **Verify Live Readiness:** Visit `https://jscpersonaltraining.co.uk/api/health` after any GitHub deploy — `authSecretsConfigured` shows `true`/`false` booleans for each account without exposing any passwords.
+
+---
+
+## Step 6: Connect Your Domain, SSL, External Allowlists & Google Search Console
 
 1. In SiteGround, map your custom `.co.uk` domain to the Node.js project and ensure **HTTPS / Let's Encrypt SSL** is active (required for mobile camera/barcode scanning and GPS run/cycle tracking).
 2. Update `APP_URL` in SiteGround Environment Variables to `https://jscpersonaltraining.co.uk` and redeploy.

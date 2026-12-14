@@ -19,7 +19,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TWO_WEEKS_MS = 14 * DAY_MS;
 const MONTH_MS = 30 * DAY_MS;
 
-const QUOTA_DATA_DIR = path.join(process.cwd(), 'data');
+const rawQuotaDataDir = (process.env.FAIR_USAGE_DATA_DIR || process.env.DATA_DIR || '')
+  .trim()
+  .replace(/^['"]+|['"]+$/g, '')
+  .trim();
+const QUOTA_DATA_DIR = rawQuotaDataDir
+  ? path.resolve(process.cwd(), rawQuotaDataDir)
+  : path.join(process.cwd(), 'data');
 const QUOTA_DATA_FILE = path.join(QUOTA_DATA_DIR, 'fair-usage-quotas.json');
 
 export type QuotaPlanTier =

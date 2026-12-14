@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AuthRequestError,
+  claimCoreInitialPassword,
   completeNewClientRegistrationWithPassword,
   completePasswordResetWithNewPassword,
   DEFAULT_FREE_USER_EMAIL,
@@ -94,6 +96,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [emailLinkValidated, setEmailLinkValidated] = useState<boolean>(false);
   const [verificationCode, setVerificationCode] = useState<string>('');
   const [forgotResetEmailSent, setForgotResetEmailSent] = useState<boolean>(false);
+  const [coreActivationEmail, setCoreActivationEmail] = useState<string | null>(null);
+  const [activationPassword, setActivationPassword] = useState<string>('');
+  const [activationConfirmPassword, setActivationConfirmPassword] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -111,6 +116,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     setShowConfirmPassword(false);
     setVerificationCode('');
     setForgotResetEmailSent(false);
+    setCoreActivationEmail(null);
+    setActivationPassword('');
+    setActivationConfirmPassword('');
 
     if (pendingEmailAction) {
       if (pendingEmailAction.type === 'complete_registration') {
@@ -404,6 +412,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     }
 
     setIsSubmitting(true);
+    setCoreActivationEmail(null);
     try {
       const res = await signInWithEmailAndPasswordAccount(cleanEmail, password);
       const tier = res.accessTier || getActiveUserAccessTier(res.user);
@@ -445,9 +454,53 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       onAuthSuccess(res.user, loginSuccessMessage, tier);
       onClose();
     } catch (err) {
+      const authErr = err as AuthRequestError;
+      if (authErr?.code === 'CORE_PASSWORD_SETUP_REQUIRED') {
+        setCoreActivationEmail(cleanEmail);
+        setActivationPassword('');
+        setActivationConfirmPassword('');
+      }
       const msg =
         err instanceof Error ? err.message : 'Sign-in failed. Please check your email and password.';
       setErrorMessage(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleClaimCoreInitialPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!coreActivationEmail) return;
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    if (activationPassword.length < MIN_AUTH_PASSWORD_LENGTH) {
+      setErrorMessage(`Password must be at least ${MIN_AUTH_PASSWORD_LENGTH} characters long.`);
+      return;
+    }
+    if (activationPassword !== activationConfirmPassword) {
+      setErrorMessage('Passwords do not match. Please enter your desired password twice accurately.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await claimCoreInitialPassword({
+        email: coreActivationEmail,
+        password: activationPassword,
+        confirmPassword: activationConfirmPassword,
+      });
+      setCoreActivationEmail(null);
+      setActivationPassword('');
+      setActivationConfirmPassword('');
+      onAuthSuccess(res.user, res.message, res.accessTier);
+      onClose();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unable to activate initial password for this account.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -767,7 +820,16 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                       required
                       autoComplete="email"
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        const nextEmail = e.target.value;
+                        setEmail(nextEmail);
+                        if (
+                          coreActivationEmail &&
+                          nextEmail.trim().toLowerCase() !== coreActivationEmail
+                        ) {
+                          setCoreActivationEmail(null);
+                        }
+                      }}
                       placeholder="you@example.com"
                       className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
                     />
@@ -829,6 +891,82 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                 </button>
               </form>
 
+              {/* On-Demand One-Time Activation ONLY when live server reports no password configured yet */}
+              {coreActivationEmail && (
+                <form
+                  onSubmit={handleClaimCoreInitialPasswordSubmit}
+                  className="p-4 sm:p-5 rounded-xl bg-amber-50 border border-amber-300 space-y-3"
+                >
+                  <div className="space-y-1">
+                    <h4 className="text-xs sm:text-sm font-bold text-amber-950 flex items-center gap-1.5">
+                      <KeyRound className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>Activate Password on This Server ({coreActivationEmail})</span>
+                    </h4>
+                    <p className="text-[11px] text-amber-900 leading-relaxed">
+                      Hosting Environment Variables were not found on this deployment for{' '}
+                      <strong className="font-mono">{coreActivationEmail}</strong>. Set your
+                      password twice below to activate it immediately, or add{' '}
+                      <code className="font-mono font-semibold">ADMIN_TRAINER_PASSWORD</code>,{' '}
+                      <code className="font-mono font-semibold">DEVELOPER_ADMIN_PASSWORD</code>, and{' '}
+                      <code className="font-mono font-semibold">PAID_MEMBER_PASSWORD</code> in
+                      SiteGround&rsquo;s <strong>Environment Variables</strong> panel so it
+                      persists across every GitHub push.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="claim-core-password"
+                        className="block text-[11px] font-semibold text-amber-950 mb-1"
+                      >
+                        New Password (min {MIN_AUTH_PASSWORD_LENGTH} chars)
+                      </label>
+                      <input
+                        id="claim-core-password"
+                        type="password"
+                        required
+                        minLength={MIN_AUTH_PASSWORD_LENGTH}
+                        autoComplete="new-password"
+                        value={activationPassword}
+                        onChange={(e) => setActivationPassword(e.target.value)}
+                        placeholder="Enter password"
+                        className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:border-amber-700"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="claim-core-confirm"
+                        className="block text-[11px] font-semibold text-amber-950 mb-1"
+                      >
+                        Confirm Password
+                      </label>
+                      <input
+                        id="claim-core-confirm"
+                        type="password"
+                        required
+                        minLength={MIN_AUTH_PASSWORD_LENGTH}
+                        autoComplete="new-password"
+                        value={activationConfirmPassword}
+                        onChange={(e) => setActivationConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:border-amber-700"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full py-2.5 px-4 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    {isSubmitting
+                      ? 'Activating Account Password...'
+                      : 'Activate Password & Sign In Now'}
+                  </button>
+                </form>
+              )}
+
               {/* Dedicated Forgot My Password Callout Box */}
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2 text-xs text-amber-950">
@@ -839,6 +977,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                   type="button"
                   onClick={() => {
                     setMode('forgot_password');
+                    setCoreActivationEmail(null);
                     setErrorMessage(null);
                     setInfoMessage(null);
                   }}

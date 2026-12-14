@@ -1590,7 +1590,7 @@ export async function requestNewClientRegistrationEmail(
       ? `We have sent a password-setup verification email from ${serverSenderEmail} to ${email}. Open the email and click the secure link to enter your desired password twice and complete registration.`
       : firebaseEmailSent
         ? `We have sent a verification email to ${email}. Open the email and click the secure link to enter your desired password twice and complete registration.`
-        : `Registration request recorded for ${email}, but automated email sending is not active yet. Sign in with Google (${ADMIN_EMAIL}) in the Admin Panel's Gmail section and activate Automated Registration Emails, or add GMAIL_APP_PASSWORD in Settings → Secrets.`,
+        : `Registration request recorded for ${email}, but automated email sending is not active yet. Sign in with Google (${ADMIN_EMAIL}) in the Admin Panel's Gmail section and activate Automated Registration Emails, or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets.`,
   };
 }
 
@@ -1897,7 +1897,7 @@ export async function requestForgotPasswordEmail(
       ? `If an account exists for ${email}, we have sent a password reset email from ${serverSenderEmail || ADMIN_EMAIL}. Please check your inbox and spam folder to reset your password.`
       : firebaseEmailSent
         ? `If an account exists for ${email}, we have sent a password reset email. Please check your inbox and spam folder to reset your password.`
-        : `Password reset requested for ${email}, but automated email delivery is not connected yet. Connect ${ADMIN_EMAIL} in the Admin Panel's Gmail section and activate Automated Registration Emails, or add GMAIL_APP_PASSWORD in Settings → Secrets.`,
+        : `Password reset requested for ${email}, but automated email delivery is not connected yet. Connect ${ADMIN_EMAIL} in the Admin Panel's Gmail section and activate Automated Registration Emails, or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets.`,
   };
 }
 
@@ -2026,6 +2026,100 @@ export async function restoreServerEmailSession(): Promise<User | null> {
   }
 }
 
+export interface AuthRequestError extends Error {
+  code?: string;
+}
+
+function createAuthRequestError(message: string, code?: string): AuthRequestError {
+  const err = new Error(message) as AuthRequestError;
+  if (code) err.code = code;
+  return err;
+}
+
+/**
+ * One-time initial password activation ONLY when a core account (Trainer Admin,
+ * Developer Admin, or Paid Member) has no password configured in hosting
+ * Environment Variables or on the server yet.
+ */
+export async function claimCoreInitialPassword(params: {
+  email: string;
+  password: string;
+  confirmPassword: string;
+}): Promise<{
+  user: User;
+  accessTier: UserAccessTier;
+  message: string;
+}> {
+  const email = params.email.trim().toLowerCase();
+  if (!isValidEmailAddress(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (params.password.length < MIN_AUTH_PASSWORD_LENGTH) {
+    throw new Error(`Password must be at least ${MIN_AUTH_PASSWORD_LENGTH} characters long.`);
+  }
+  if (params.password !== params.confirmPassword) {
+    throw new Error('Passwords do not match. Please enter your desired password twice accurately.');
+  }
+
+  const resp = await fetch('/api/auth/claim-core-password', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    body: JSON.stringify({
+      email,
+      password: params.password,
+      confirmPassword: params.confirmPassword,
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+    message?: string;
+    token?: string;
+    user?: {
+      uid: string;
+      email: string;
+      displayName: string;
+      emailVerified: boolean;
+      accessTier: UserAccessTier;
+    };
+  };
+
+  if (!resp.ok || !data.user || !data.token) {
+    throw new Error(
+      data.error || 'Could not activate the initial password for this account. Please try again.'
+    );
+  }
+
+  if (auth.currentUser) {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+  }
+
+  upsertDirectoryAccount(data.user);
+  setRegisteredUserCookie(data.user.email, data.user.displayName);
+  setActiveVerifiedEmailSession(data.user, data.token);
+
+  return {
+    user: createSyntheticFirebaseUser(
+      data.user.uid,
+      data.user.email,
+      data.user.displayName,
+      true
+    ),
+    accessTier: data.user.accessTier,
+    message:
+      data.message ||
+      `Initial password activated for ${data.user.email}. You are now signed in!`,
+  };
+}
+
 /**
  * Signs in a user strictly using Email Address and Password (NO usernames).
  * Verifies credentials against our server-side scrypt store (/api/auth/login) first
@@ -2053,6 +2147,7 @@ export async function signInWithEmailAndPasswordAccount(
   // 1. Verify credentials on our Express server (/api/auth/login) with scrypt
   let serverErrorMessage =
     'Incorrect email address or password. Please check your credentials or use Forgot My Password.';
+  let serverErrorCode: string | undefined;
   let serverStatus = 0;
 
   try {
@@ -2068,6 +2163,7 @@ export async function signInWithEmailAndPasswordAccount(
     serverStatus = resp.status;
     const data = (await resp.json().catch(() => ({}))) as {
       error?: string;
+      errorCode?: string;
       code?: string;
       token?: string;
       user?: {
@@ -2110,14 +2206,17 @@ export async function signInWithEmailAndPasswordAccount(
     if (data.error) {
       serverErrorMessage = data.error;
     }
+    if (data.errorCode || data.code) {
+      serverErrorCode = data.errorCode || data.code;
+    }
   } catch {
     serverErrorMessage =
       'Unable to reach the sign-in service right now. Please check your connection and try again.';
   }
 
-  // If the server explicitly indicates unverified email, surface that immediately
-  if (serverStatus === 403) {
-    throw new Error(serverErrorMessage);
+  // If the server indicates unverified email OR unconfigured core password on live host, surface immediately
+  if (serverStatus === 403 || serverErrorCode === 'CORE_PASSWORD_SETUP_REQUIRED') {
+    throw createAuthRequestError(serverErrorMessage, serverErrorCode);
   }
 
   // 2. Fallback: Attempt native Firebase Auth Email & Password sign-in (if enabled on the project)
@@ -2168,7 +2267,7 @@ export async function signInWithEmailAndPasswordAccount(
     }
   }
 
-  throw new Error(serverErrorMessage);
+  throw createAuthRequestError(serverErrorMessage, serverErrorCode);
 }
 
 export async function logOutUser() {

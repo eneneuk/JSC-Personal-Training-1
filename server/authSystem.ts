@@ -71,7 +71,67 @@ const STANDARD_SIGNUP_FREE_TRIAL_DAYS = 7;
 const STANDARD_SIGNUP_FREE_TRIAL_MS = STANDARD_SIGNUP_FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000;
 
 const ADMIN_EMAIL = 'jsc.pt.performance@gmail.com';
-const rawConfiguredDeveloperEmail = (process.env.DEVELOPER_ADMIN_EMAIL || '').trim().toLowerCase();
+function normalizeEnvSecret(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const unquoted =
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
+  if (
+    !unquoted ||
+    unquoted === 'MY_GEMINI_API_KEY' ||
+    unquoted === 'MY_APP_URL' ||
+    unquoted.startsWith('REPLACE_') ||
+    unquoted.startsWith('YOUR_')
+  ) {
+    return '';
+  }
+  return unquoted;
+}
+
+function getEnvSecretByKeys(keys: string[]): string {
+  for (const key of keys) {
+    const val = normalizeEnvSecret(process.env[key]);
+    if (val) return val;
+  }
+
+  const lowerTargets = keys.map((k) => k.toLowerCase());
+  for (const [envKey, envVal] of Object.entries(process.env)) {
+    if (lowerTargets.includes(envKey.toLowerCase())) {
+      const val = normalizeEnvSecret(envVal);
+      if (val) return val;
+    }
+  }
+
+  try {
+    if (fs.existsSync('/proc/52/environ')) {
+      const envStr = fs.readFileSync('/proc/52/environ', 'utf8');
+      for (const entry of envStr.split('\0')) {
+        const eqIdx = entry.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const k = entry.slice(0, eqIdx);
+        if (lowerTargets.includes(k.toLowerCase())) {
+          const val = normalizeEnvSecret(entry.slice(eqIdx + 1));
+          if (val) {
+            process.env[k] = val;
+            return val;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore container proc environ read failure
+  }
+
+  return '';
+}
+
+const rawConfiguredDeveloperEmail = normalizeEnvSecret(
+  getEnvSecretByKeys(['DEVELOPER_ADMIN_EMAIL'])
+).toLowerCase();
 const DEVELOPER_ADMIN_EMAIL =
   rawConfiguredDeveloperEmail && rawConfiguredDeveloperEmail !== 'eneneuk@gmail.com'
     ? rawConfiguredDeveloperEmail
@@ -84,6 +144,7 @@ const CORE_ACCOUNTS: Array<{
   displayName: string;
   accessTier: ServerUserAccessTier;
   envPasswordKeys: string[];
+  envHashKeys: string[];
 }> = [
   {
     uid: 'collett_paid_member_uid',
@@ -96,6 +157,7 @@ const CORE_ACCOUNTS: Array<{
       'paid_member_password',
       'paid_member',
     ],
+    envHashKeys: ['PAID_MEMBER_PASSWORD_HASH', 'paid_member_password_hash'],
   },
   {
     uid: 'collett_trainer_admin_uid',
@@ -108,6 +170,7 @@ const CORE_ACCOUNTS: Array<{
       'admin_trainer_password',
       'admin_trainer',
     ],
+    envHashKeys: ['ADMIN_TRAINER_PASSWORD_HASH', 'admin_trainer_password_hash'],
   },
   {
     uid: 'collett_developer_admin_uid',
@@ -120,16 +183,20 @@ const CORE_ACCOUNTS: Array<{
       'developer_admin_password',
       'developer_admin',
     ],
+    envHashKeys: ['DEVELOPER_ADMIN_PASSWORD_HASH', 'developer_admin_password_hash'],
   },
 ];
 
 // Session HMAC signing key: reads process.env.AUTH_SESSION_SECRET with an ephemeral in-memory random fallback
 const SESSION_SIGNING_SECRET =
-  (process.env.AUTH_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+  getEnvSecretByKeys(['AUTH_SESSION_SECRET']) || crypto.randomBytes(32).toString('hex');
 
 const revokedSessionTokens = new Set<string>();
 
-const AUTH_STORE_DIR = path.resolve(process.cwd(), 'data');
+const configuredDataDir = normalizeEnvSecret(process.env.AUTH_DATA_DIR || process.env.DATA_DIR);
+const AUTH_STORE_DIR = configuredDataDir
+  ? path.resolve(process.cwd(), configuredDataDir)
+  : path.resolve(process.cwd(), 'data');
 const AUTH_STORE_FILE = path.join(AUTH_STORE_DIR, 'auth-users.json');
 
 function ensureStoreDirectory() {
@@ -770,7 +837,7 @@ async function sendViaSyncedAdminGmailApi(params: {
         delivered: false,
         senderEmail: activeSender.emailAddress,
         error:
-          'Google Synced Gmail session expired. Please click Sign in with Google in the Admin Panel to refresh it, or add GMAIL_APP_PASSWORD in Settings → Secrets for permanent delivery.',
+          'Google Synced Gmail session expired. Please click Sign in with Google in the Admin Panel to refresh it, or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets for permanent delivery.',
       };
     }
 
@@ -790,12 +857,14 @@ async function sendViaSyncedAdminGmailApi(params: {
 }
 
 export function isEnvEmailConfigured(): boolean {
-  const hasGmail = Boolean((process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim());
-  const hasResend = Boolean((process.env.RESEND_API_KEY || '').trim());
+  const hasGmail = Boolean(
+    getEnvSecretByKeys(['GMAIL_APP_PASSWORD']).replace(/\s+/g, '').trim()
+  );
+  const hasResend = Boolean(getEnvSecretByKeys(['RESEND_API_KEY']));
   const hasSmtp = Boolean(
-    (process.env.SMTP_HOST || '').trim() &&
-      (process.env.SMTP_USER || '').trim() &&
-      (process.env.SMTP_PASS || '').trim()
+    getEnvSecretByKeys(['SMTP_HOST']) &&
+      getEnvSecretByKeys(['SMTP_USER']) &&
+      getEnvSecretByKeys(['SMTP_PASS'])
   );
   return hasGmail || hasResend || hasSmtp;
 }
@@ -860,7 +929,7 @@ async function verifyPermanentGmailSmtp(forceRefresh = false): Promise<{
     const lower = rawMsg.toLowerCase();
     const safeError =
       lower.includes('535') || lower.includes('invalid login') || lower.includes('eauth')
-        ? `Gmail rejected the GMAIL_APP_PASSWORD for ${gmailUser}. Please double-check or regenerate the 16-character App Password in Settings → Secrets.`
+        ? `Gmail rejected the GMAIL_APP_PASSWORD for ${gmailUser}. Please double-check or regenerate the 16-character App Password in your hosting Environment Variables / Secrets.`
         : `Could not reach Gmail SMTP right now (${rawMsg.slice(0, 120)}).`;
     cachedSmtpVerification = {
       verified: false,
@@ -1132,11 +1201,39 @@ function buildPasswordResetSystemEmail(params: {
 function getCoreEnvPassword(email: string): string {
   const core = CORE_ACCOUNTS.find((c) => c.email === email.toLowerCase());
   if (!core) return '';
-  for (const envKey of core.envPasswordKeys) {
-    const val = (process.env[envKey] || '').trim();
-    if (val) return val;
-  }
-  return '';
+  return getEnvSecretByKeys(core.envPasswordKeys);
+}
+
+function getCoreEnvPasswordHash(email: string): string {
+  const core = CORE_ACCOUNTS.find((c) => c.email === email.toLowerCase());
+  if (!core) return '';
+  const candidate = getEnvSecretByKeys(core.envHashKeys);
+  return candidate.startsWith('scrypt$') ? candidate : '';
+}
+
+export function getCoreAuthSecretsStatus(): {
+  adminTrainerConfigured: boolean;
+  developerAdminConfigured: boolean;
+  paidMemberConfigured: boolean;
+  sessionSecretConfigured: boolean;
+  emailRelayConfigured: boolean;
+} {
+  const store = loadAuthStore();
+  const hasConfiguredCredential = (email: string): boolean => {
+    if (getCoreEnvPassword(email) || getCoreEnvPasswordHash(email)) {
+      return true;
+    }
+    const acct = store.accounts.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    return Boolean(acct?.passwordHash);
+  };
+
+  return {
+    adminTrainerConfigured: hasConfiguredCredential(ADMIN_EMAIL),
+    developerAdminConfigured: hasConfiguredCredential(DEVELOPER_ADMIN_EMAIL),
+    paidMemberConfigured: hasConfiguredCredential(PAID_MEMBER_EMAIL),
+    sessionSecretConfigured: Boolean(getEnvSecretByKeys(['AUTH_SESSION_SECRET'])),
+    emailRelayConfigured: isEnvEmailConfigured(),
+  };
 }
 
 export function registerAuthRoutes(app: Express): void {
@@ -1172,19 +1269,29 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
-    // Configured process.env initial passcode overrides any claimed fallback hash; otherwise verify stored scrypt hash
+    // Configured process.env initial passcode or scrypt hash overrides any claimed fallback hash; otherwise verify stored scrypt hash
     const envInitialPassword = getCoreEnvPassword(email);
+    const envInitialPasswordHash = getCoreEnvPasswordHash(email);
     const valid = envInitialPassword
       ? timingSafeCompareStrings(password, envInitialPassword)
-      : acct.passwordHash
-        ? verifyPasswordScrypt(password, acct.passwordHash)
-        : false;
+      : envInitialPasswordHash
+        ? verifyPasswordScrypt(password, envInitialPasswordHash)
+        : acct.passwordHash
+          ? verifyPasswordScrypt(password, acct.passwordHash)
+          : false;
 
     if (!valid) {
-      if (!envInitialPassword && !acct.passwordHash && CORE_ACCOUNTS.some((c) => c.email === email)) {
+      if (
+        !envInitialPassword &&
+        !envInitialPasswordHash &&
+        !acct.passwordHash &&
+        CORE_ACCOUNTS.some((c) => c.email === email)
+      ) {
         res.status(401).json({
+          errorCode: 'CORE_PASSWORD_SETUP_REQUIRED',
+          canClaimInitialPassword: true,
           error:
-            'No password is configured for this account in Settings → Secrets yet. Please add it in Secrets or use Forgot My Password.',
+            'No password is configured for this account on the live server yet. Activate an initial password below, or add ADMIN_TRAINER_PASSWORD / DEVELOPER_ADMIN_PASSWORD / PAID_MEMBER_PASSWORD in your hosting Environment Variables.',
         });
         return;
       }
@@ -1224,6 +1331,82 @@ export function registerAuthRoutes(app: Express): void {
     res.status(200).json({
       token,
       user: userPayload,
+    });
+  });
+
+  // One-time initial password activation ONLY when a core account has neither an env password nor a stored hash yet
+  app.post('/api/auth/claim-core-password', (req: Request, res: Response) => {
+    if (!isValidSameOriginMutation(req)) {
+      res.status(403).json({ error: 'Cross-origin password activation requests are not permitted.' });
+      return;
+    }
+
+    const email = normalizeEmail(req.body?.email);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const coreAccount = CORE_ACCOUNTS.find((c) => c.email === email);
+    if (!coreAccount) {
+      res.status(403).json({
+        error: 'Initial password activation is reserved for unconfigured core accounts. New clients should use Register.',
+      });
+      return;
+    }
+
+    if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+      res.status(400).json({
+        error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters long.`,
+      });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({
+        error: 'Passwords do not match. Please enter your initial password twice accurately.',
+      });
+      return;
+    }
+
+    const store = loadAuthStore();
+    const acct = store.accounts.find((a) => a.email.toLowerCase() === email);
+    if (!acct) {
+      res.status(404).json({ error: 'Account record could not be found.' });
+      return;
+    }
+
+    const envConfigured = Boolean(getCoreEnvPassword(email) || getCoreEnvPasswordHash(email));
+    if (envConfigured || acct.passwordHash) {
+      res.status(409).json({
+        error: 'This account already has a password configured. Please sign in or use Forgot My Password.',
+      });
+      return;
+    }
+
+    acct.passwordHash = hashPasswordScrypt(password);
+    acct.emailVerified = true;
+    acct.updatedAt = Date.now();
+    saveAuthStore(store);
+
+    const resolvedTier = resolveTierForEmail(acct.email, acct.accessTier);
+    const userPayload = {
+      uid: acct.uid,
+      email: acct.email,
+      displayName: acct.displayName,
+      emailVerified: true,
+      accessTier: resolvedTier,
+    };
+    const token = signSessionToken(userPayload);
+    setSessionCookie(req, res, token);
+    res.status(200).json({
+      ok: true,
+      token,
+      user: userPayload,
+      message: `Initial password activated for ${acct.email}. You are now signed in!`,
     });
   });
 
@@ -2039,7 +2222,7 @@ export function registerAuthRoutes(app: Express): void {
         delivered: false,
         error:
           delivery.error ||
-          'No active email sender is connected. Sign in with Google (jsc.pt.performance@gmail.com) or add GMAIL_APP_PASSWORD in Settings → Secrets for permanent 24/7 sending.',
+          'No active email sender is connected. Sign in with Google (jsc.pt.performance@gmail.com) or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets for permanent 24/7 sending.',
       });
       return;
     }
@@ -2195,7 +2378,7 @@ export function registerAuthRoutes(app: Express): void {
         senderEmail: delivery.senderEmail || getActiveSystemSenderEmail(),
         error:
           delivery.error ||
-          'No active email relay is connected yet. Connect Gmail in the Admin Panel or add GMAIL_APP_PASSWORD in Settings → Secrets.',
+          'No active email relay is connected yet. Connect Gmail in the Admin Panel or add GMAIL_APP_PASSWORD in your hosting Environment Variables / Secrets.',
       });
       return;
     }

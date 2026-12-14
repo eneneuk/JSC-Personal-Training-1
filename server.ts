@@ -9,6 +9,7 @@ import { registerMealTrackerProRoutes } from './server/mealTrackerProEngine';
 import {
   DEFAULT_SYSTEM_GMAIL_USER,
   escapeHtml,
+  getCoreAuthSecretsStatus,
   registerAuthRoutes,
   sendSystemEmail,
 } from './server/authSystem';
@@ -507,6 +508,7 @@ async function startServer() {
       environment: process.env.NODE_ENV || 'development',
       uptimeSeconds: Math.round(process.uptime()),
       geminiConfigured: Boolean(resolveConfiguredGeminiApiKey()),
+      authSecretsConfigured: getCoreAuthSecretsStatus(),
     });
   });
 
