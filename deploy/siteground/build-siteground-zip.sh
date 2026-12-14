@@ -44,6 +44,7 @@ excluded_files = {
     ".env.production",
     ".env.development",
     "server.js",
+    "bun.lock",
     "data/auth-users.json",
     "data/fair-usage-quotas.json",
 }
