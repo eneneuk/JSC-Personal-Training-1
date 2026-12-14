@@ -488,10 +488,16 @@ function computeTargetsFromQuestionnaire(q: NormalisedQuestionnaire) {
 
 const DISH_IMAGE_CACHE_DIR = path.join(process.cwd(), 'data', 'dish-images');
 const diskDishImageFilesByHash = new Map<string, string>();
-const inFlightDishImageRequests = new Map<
-  string,
-  Promise<{ imageUrl: string | null; errorCode?: string; error?: string }>
->();
+
+interface CachedStoreLocationData {
+  cachedAtMs: number;
+  customBranchMap: Record<string, { branch: string; distance: string }>;
+  aiProduceAssumptions: string[];
+  groundingSources: Array<{ title: string; uri: string }>;
+  aiTips: string[];
+}
+const STORE_BRANCH_CACHE_TTL_MS = 30 * 60 * 1000;
+const storeBranchCacheByLocKey = new Map<string, CachedStoreLocationData>();
 
 function initPersistentDishImageCache(): void {
   try {
@@ -555,39 +561,11 @@ function resolveCachedDishImageUrl(params: {
   return undefined;
 }
 
-function mimeToExt(mimeType: string): string {
-  const m = mimeType.toLowerCase();
-  if (m.includes('webp')) return 'webp';
-  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
-  return 'png';
-}
-
 function extToMime(ext: string): string {
   const e = ext.toLowerCase();
   if (e === 'webp') return 'image/webp';
   if (e === 'jpg' || e === 'jpeg') return 'image/jpeg';
   return 'image/png';
-}
-
-function saveDishImageToDisk(hash: string, base64Data: string, mimeType: string): string | null {
-  try {
-    fs.mkdirSync(DISH_IMAGE_CACHE_DIR, { recursive: true });
-    const prevFilename = diskDishImageFilesByHash.get(hash);
-    if (prevFilename) {
-      const prevPath = path.join(DISH_IMAGE_CACHE_DIR, prevFilename);
-      if (fs.existsSync(prevPath)) {
-        fs.unlinkSync(prevPath);
-      }
-    }
-    const ext = mimeToExt(mimeType);
-    const filename = `${hash}.${ext}`;
-    const fullPath = path.join(DISH_IMAGE_CACHE_DIR, filename);
-    fs.writeFileSync(fullPath, Buffer.from(base64Data, 'base64'));
-    diskDishImageFilesByHash.set(hash, filename);
-    return `/api/meal-tracker-pro/dish-images/${filename}`;
-  } catch {
-    return null;
-  }
 }
 
 type CarbVariantStyle = 'standard' | 'rice' | 'potato' | 'couscous' | 'wrap' | 'penne';
@@ -1378,13 +1356,24 @@ export function registerMealTrackerProRoutes(
     const adults = q.householdAdults;
     const dietMultiplier =
       q.dietaryType === 'vegan' ? 0.88 : q.dietaryType === 'vegetarian' ? 0.92 : 1.0;
-    const meatMult =
-      q.dietaryType === 'meat_eater' ? MEAT_QUALITY_MULTIPLIER[q.meatQualityTier] : 1.0;
-    const meatBudgetFactor = q.dietaryType === 'meat_eater' ? 0.58 + 0.42 * meatMult : 1.0;
+    const isMeat = q.dietaryType === 'meat_eater';
+    const saverMeatFactor = isMeat ? 0.58 + 0.42 * MEAT_QUALITY_MULTIPLIER.standard : 1.0;
+    const balancedMeatFactor = isMeat ? 0.58 + 0.42 * MEAT_QUALITY_MULTIPLIER.butcher_choice : 1.0;
+    const premiumMeatFactor = isMeat ? 0.58 + 0.42 * MEAT_QUALITY_MULTIPLIER.premium_artisan : 1.0;
 
-    const saverWeekly = Math.round(36 * adults * dietMultiplier * meatBudgetFactor * loc.fxPerGbp);
-    const balancedWeekly = Math.round(49 * adults * dietMultiplier * meatBudgetFactor * loc.fxPerGbp);
-    const premiumWeekly = Math.round(66 * adults * dietMultiplier * meatBudgetFactor * loc.fxPerGbp);
+    const saverWeekly = Math.round(36 * adults * dietMultiplier * saverMeatFactor * loc.fxPerGbp);
+    const balancedWeekly = Math.round(
+      46 * adults * dietMultiplier * balancedMeatFactor * loc.fxPerGbp
+    );
+    const premiumWeekly = Math.round(
+      56 * adults * dietMultiplier * premiumMeatFactor * loc.fxPerGbp
+    );
+    const recommendedWeeklyBudgetGbp =
+      q.meatQualityTier === 'premium_artisan'
+        ? premiumWeekly
+        : q.meatQualityTier === 'butcher_choice'
+          ? balancedWeekly
+          : saverWeekly;
 
     const highStyles = q.cuisinePreferences
       .filter((c) => c.level === 'high')
@@ -1466,24 +1455,33 @@ export function registerMealTrackerProRoutes(
           label: 'Smart Value Saver',
           weeklyGbp: saverWeekly,
           fourteenDayGbp: saverWeekly * 2,
-          description: `Value bulk packs & zero-waste pack cross-utilisation across ${loc.supermarkets[0]?.storeName || 'local discount'} & regional grocers`,
+          recommendedMeatQualityTier: 'standard' as MeatQualityTier,
+          description: isMeat
+            ? `Everyday Value cuts, bulk packs & lowest-cost staples across ${loc.supermarkets[0]?.storeName || 'local discount'} & regional grocers`
+            : `Value bulk packs & zero-waste pack cross-utilisation across ${loc.supermarkets[0]?.storeName || 'local discount'} & regional grocers`,
         },
         {
           id: 'balanced' as const,
           label: 'Balanced Variety (Recommended)',
           weeklyGbp: balancedWeekly,
           fourteenDayGbp: balancedWeekly * 2,
-          description: `Full weekly recipe variety in ${loc.currencyCode} (${loc.currencySymbol}) tailored to your ${MEAT_QUALITY_LABELS[q.meatQualityTier]} cut tier`,
+          recommendedMeatQualityTier: 'butcher_choice' as MeatQualityTier,
+          description: isMeat
+            ? `Free-Range & Grass-Fed (Butcher's Choice) cuts with full weekly recipe variety in ${loc.currencyCode} (${loc.currencySymbol})`
+            : `Full weekly recipe variety & fresh local produce in ${loc.currencyCode} (${loc.currencySymbol})`,
         },
         {
           id: 'premium' as const,
           label: 'Prime Cuts & Extra Variety',
           weeklyGbp: premiumWeekly,
           fourteenDayGbp: premiumWeekly * 2,
-          description: `Higher frequency of ${MEAT_QUALITY_LABELS[q.meatQualityTier]} proteins & specialty local market produce`,
+          recommendedMeatQualityTier: 'premium_artisan' as MeatQualityTier,
+          description: isMeat
+            ? `Organic & Dry-Aged (Premium Artisan) prime cuts, wild-caught seafood & specialty local market produce`
+            : `Organic & specialty local market produce with extra chef-inspired recipe variety`,
         },
       ],
-      recommendedWeeklyBudgetGbp: balancedWeekly,
+      recommendedWeeklyBudgetGbp,
       currencyCode: loc.currencyCode,
       currencySymbol: loc.currencySymbol,
       fxPerGbp: loc.fxPerGbp,
@@ -1591,22 +1589,30 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
   app.post('/api/meal-tracker-pro/generate-plan', async (req: Request, res: Response) => {
     const userKey = resolveQuotaUserKey(req);
     const planTier = resolveQuotaPlanTier(req);
-    const plannerQuota = consumeFairUsageQuota(userKey, 'mealPlanner', planTier);
-    if (!plannerQuota.allowed) {
-      res.status(429).json({
-        errorCode: 'FAIR_USAGE_LIMIT_REACHED',
-        error: plannerQuota.snapshot.mealPlanner.blockedMessage,
-        fairUsage: plannerQuota.snapshot,
-      });
-      return;
-    }
-    const latestFairUsage = plannerQuota.snapshot;
-
     const body = (req.body || {}) as {
       questionnaire?: QuestionnairePayload & { weeklyBudgetGbp?: number };
       weeklyBudgetGbp?: number;
       variationSeed?: number;
+      isBudgetRecalculation?: boolean;
     };
+    const isBudgetRecalculation = Boolean(body.isBudgetRecalculation);
+
+    let latestFairUsage: ReturnType<typeof getFairUsageSnapshot>;
+    if (isBudgetRecalculation) {
+      latestFairUsage = getFairUsageSnapshot(userKey, planTier);
+    } else {
+      const plannerQuota = consumeFairUsageQuota(userKey, 'mealPlanner', planTier);
+      if (!plannerQuota.allowed) {
+        res.status(429).json({
+          errorCode: 'FAIR_USAGE_LIMIT_REACHED',
+          error: plannerQuota.snapshot.mealPlanner.blockedMessage,
+          fairUsage: plannerQuota.snapshot,
+        });
+        return;
+      }
+      latestFairUsage = plannerQuota.snapshot;
+    }
+
     const q = normaliseQuestionnaire(body.questionnaire || {});
     const loc = await resolveMealPlannerLocation(q.plannerLocationInput);
     const sym = loc.currencySymbol;
@@ -1753,7 +1759,12 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
         const baseWeight = mp.level === 'primary' ? 5 : mp.level === 'regular' ? 3 : 1;
         return {
           id: mp.meatId,
-          weight: isPremium && perAdultWeekly < 38 ? Math.max(1, baseWeight - 1) : baseWeight,
+          weight:
+            isPremium && perAdultWeeklyGbpEquiv < 40
+              ? Math.max(1, baseWeight - 1)
+              : isPremium && perAdultWeeklyGbpEquiv >= 62
+                ? baseWeight + 1
+                : baseWeight,
         };
       });
 
@@ -2241,10 +2252,10 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
       };
     });
 
-    // Apply discounter/saver basket calibration if needed to align with user's budget tier
+    // Calibrate basket pack pricing dynamically to match the user's chosen weekly budget & cut tier
     const uncalibrated14Day = rawShoppingList.reduce((s, item) => s + item.total14DayCostGbp, 0);
     if (uncalibrated14Day > fourteenDayBudgetGbp * 0.98) {
-      const discountFactor = Math.max(0.76, (fourteenDayBudgetGbp * 0.94) / uncalibrated14Day);
+      const discountFactor = Math.max(0.62, (fourteenDayBudgetGbp * 0.94) / uncalibrated14Day);
       rawShoppingList = rawShoppingList.map((item) => {
         const w1 = roundMoney(item.week1CostGbp * discountFactor);
         const w2 = roundMoney(item.week2CostGbp * discountFactor);
@@ -2253,7 +2264,28 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
           week1CostGbp: w1,
           week2CostGbp: w2,
           total14DayCostGbp: roundMoney(w1 + w2),
-          bulkSavingNote: `${item.bulkSavingNote} · ${loc.supermarkets[0]?.storeName || 'Value'} tier pricing applied`,
+          bulkSavingNote: `${item.bulkSavingNote} · ${loc.supermarkets[0]?.storeName || 'Value'} own-brand saver pricing applied`,
+        };
+      });
+    } else if (
+      uncalibrated14Day > 0 &&
+      uncalibrated14Day < fourteenDayBudgetGbp * 0.78 &&
+      (q.meatQualityTier === 'premium_artisan' || perAdultWeeklyGbpEquiv >= 62)
+    ) {
+      const upgradeFactor = Math.min(1.24, (fourteenDayBudgetGbp * 0.84) / uncalibrated14Day);
+      rawShoppingList = rawShoppingList.map((item) => {
+        const itemScale =
+          item.category === 'Proteins & Meat' || item.category === 'Fresh Produce'
+            ? upgradeFactor
+            : 1 + (upgradeFactor - 1) * 0.45;
+        const w1 = roundMoney(item.week1CostGbp * itemScale);
+        const w2 = roundMoney(item.week2CostGbp * itemScale);
+        return {
+          ...item,
+          week1CostGbp: w1,
+          week2CostGbp: w2,
+          total14DayCostGbp: roundMoney(w1 + w2),
+          bulkSavingNote: `${item.bulkSavingNote} · Organic / specialty local range calibrated`,
         };
       });
     }
@@ -2309,7 +2341,7 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
 
     let usedLiveAi = false;
     const ai = getAiClient();
-    if (ai) {
+    if (ai && !isBudgetRecalculation) {
       try {
         const aiPrompt = `You are a Smart-Budget Sports Nutritionist for JSC PT & Performance serving a client in ${loc.displayLabel}.
 Client 14-Day Plan Summary:
@@ -2411,8 +2443,11 @@ Return 5 sharp, practical local supermarket money-saving & zero-waste tips tailo
       longitude?: number;
       meatQualityTier?: MeatQualityTier | string;
       dietaryType?: DietaryType | string;
+      weeklyBudgetGbp?: number;
+      skipLiveSearch?: boolean;
       shoppingList?: Array<{
         name: string;
+        category?: string;
         packSizeLabel: string;
         week1Quantity: number;
         week2Quantity: number;
@@ -2446,6 +2481,7 @@ Return 5 sharp, practical local supermarket money-saving & zero-waste tips tailo
         : [
             {
               name: fallbackChickenName,
+              category: 'Proteins & Meat',
               packSizeLabel: '1kg saver pack',
               week1Quantity: 1,
               week2Quantity: 1,
@@ -2453,6 +2489,7 @@ Return 5 sharp, practical local supermarket money-saving & zero-waste tips tailo
             },
             {
               name: fallbackOatsName,
+              category: 'Grains, Rice & Bakery',
               packSizeLabel: '1kg bag',
               week1Quantity: 1,
               week2Quantity: 0,
@@ -2465,15 +2502,30 @@ Return 5 sharp, practical local supermarket money-saving & zero-waste tips tailo
       defaultBranch: `${s.defaultBranchPrefix} — ${loc.displayLabel}`,
     }));
 
-    let customBranchMap: Record<string, { branch: string; distance: string }> = {};
+    const locCacheKey = `${loc.countryCode}|${loc.displayLabel.toLowerCase()}`;
+    const cachedLocData = storeBranchCacheByLocKey.get(locCacheKey);
+    const hasFreshBranchCache =
+      Boolean(cachedLocData) &&
+      Date.now() - (cachedLocData?.cachedAtMs || 0) < STORE_BRANCH_CACHE_TTL_MS;
+
+    let customBranchMap: Record<string, { branch: string; distance: string }> =
+      hasFreshBranchCache && cachedLocData ? { ...cachedLocData.customBranchMap } : {};
     let aiItemPrices: Record<string, Record<string, number>> = {};
-    let aiProduceAssumptions: string[] = [];
-    let groundingSources: Array<{ title: string; uri: string }> = [];
-    let aiTips: string[] = [];
-    let usedLiveAi = false;
+    let aiProduceAssumptions: string[] =
+      hasFreshBranchCache && cachedLocData ? [...cachedLocData.aiProduceAssumptions] : [];
+    let groundingSources: Array<{ title: string; uri: string }> =
+      hasFreshBranchCache && cachedLocData ? [...cachedLocData.groundingSources] : [];
+    let aiTips: string[] = hasFreshBranchCache && cachedLocData ? [...cachedLocData.aiTips] : [];
+    let usedLiveAi = hasFreshBranchCache;
 
     const ai = getAiClient();
-    if (ai && Date.now() >= searchGroundingCooldownUntilMs) {
+    const shouldRunLiveSearch =
+      Boolean(ai) &&
+      !body.skipLiveSearch &&
+      !hasFreshBranchCache &&
+      Date.now() >= searchGroundingCooldownUntilMs;
+
+    if (shouldRunLiveSearch && ai) {
       try {
         const storeListStr = storeProfiles.map((s) => s.storeName).join(', ');
         const keyItemsForSearch = items
@@ -2556,6 +2608,13 @@ ${branchTemplateLines}
           }
         }
         usedLiveAi = true;
+        storeBranchCacheByLocKey.set(locCacheKey, {
+          cachedAtMs: Date.now(),
+          customBranchMap,
+          aiProduceAssumptions,
+          groundingSources,
+          aiTips,
+        });
       } catch (err) {
         if (isGeminiQuotaOrRateError(err)) {
           searchGroundingCooldownUntilMs = Date.now() + 10 * 60 * 1000;
@@ -2563,13 +2622,42 @@ ${branchTemplateLines}
       }
     }
 
+    // Store tier competitiveness shifts realistically by Meat Cut Quality tier
+    const getTierAdjustedStoreMultiplier = (
+      baseMultiplier: number,
+      storeTier: string,
+      isProteinItem: boolean
+    ): number => {
+      if (!isProteinItem) return baseMultiplier;
+      const isDiscount = storeTier === 'Value Discounter';
+      const isPremium =
+        storeTier === 'Clubcard / Premium Grocer' || storeTier === 'Fresh Market & Independent';
+      if (meatQualityTier === 'standard') {
+        return isDiscount ? baseMultiplier * 0.96 : baseMultiplier;
+      }
+      if (meatQualityTier === 'butcher_choice') {
+        if (isDiscount) return baseMultiplier * 1.04;
+        if (isPremium) return baseMultiplier * 0.96;
+        return baseMultiplier * 0.97;
+      }
+      // premium_artisan: specialty & quality grocers offer competitive organic/dry-aged ranges
+      if (isDiscount) return baseMultiplier * 1.12;
+      if (isPremium) return baseMultiplier * 0.91;
+      return baseMultiplier * 0.99;
+    };
+
     const ingredientPrices = items.map((item, idx) => {
       const unitBase =
         item.week1Quantity > 0
           ? item.week1CostGbp / item.week1Quantity
           : Math.max(roundMoney(0.65 * fx), item.week1CostGbp || roundMoney(1.25 * fx));
+      const isProteinItem =
+        item.category === 'Proteins & Meat' ||
+        /(chicken|turkey|beef|steak|sirloin|lamb|pork|salmon|cod|tuna|prawn|shrimp|fish|mince|fillet)/i.test(
+          item.name
+        );
 
-      // Try fuzzy match from live Search Grounding itemPrices
+      // Try fuzzy match from live Search Grounding itemPrices (only when freshly fetched for this tier)
       const aiRowKey = Object.keys(aiItemPrices).find(
         (k) =>
           k.toLowerCase() === item.name.toLowerCase() ||
@@ -2587,15 +2675,20 @@ ${branchTemplateLines}
         const aiCandidate = aiStorePrices ? Number(aiStorePrices[spItem.storeName]) : NaN;
         const plausibleAiPrice =
           Number.isFinite(aiCandidate) &&
-          aiCandidate >= unitBase * 0.35 &&
-          aiCandidate <= unitBase * 3.5;
+          aiCandidate >= unitBase * 0.55 &&
+          aiCandidate <= unitBase * 2.15;
 
-        const itemJitter = (idx + sIdx) % 3 === 0 ? -0.03 : (idx + sIdx) % 3 === 1 ? 0.02 : 0;
+        const effectiveStoreMult = getTierAdjustedStoreMultiplier(
+          spItem.multiplier,
+          spItem.storeTier,
+          isProteinItem
+        );
+        const itemJitter = (idx + sIdx) % 3 === 0 ? -0.025 : (idx + sIdx) % 3 === 1 ? 0.02 : 0;
         const unitPrice = plausibleAiPrice
           ? roundMoney(aiCandidate)
           : Math.max(
               roundMoney(0.35 * fx),
-              roundMoney(unitBase * (spItem.multiplier + itemJitter))
+              roundMoney(unitBase * (effectiveStoreMult + itemJitter))
             );
         pricesByStore[spItem.storeName] = unitPrice;
         if (unitPrice < cheapestPriceGbp) {
@@ -3105,17 +3198,14 @@ Write a brief assumed description in UK English for: "${cleanLabel}".`;
   });
 
   // =========================================================================
-  // 6. GENERATE EXACT GEMINI DISH PHOTO REPRESENTING ACTUAL INGREDIENTS & METHOD
+  // 6. SERVE CACHED DISH PHOTO (BASIC API KEY MODE — NO PAID IMAGE MODEL CALLS)
   // =========================================================================
   app.post('/api/meal-tracker-pro/generate-dish-image', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       title?: string;
-      slot?: string;
       cuisineStyle?: string;
       primaryProtein?: string;
       ingredients?: Array<{ name?: string; quantityLabel?: string; category?: string; item?: string }>;
-      cookingMethodSteps?: string[];
-      forceRefresh?: boolean;
     };
 
     const title = String(body.title || '').trim().slice(0, 140);
@@ -3124,236 +3214,38 @@ Write a brief assumed description in UK English for: "${cleanLabel}".`;
       return;
     }
 
-    let regenFairUsageSnapshot: ReturnType<typeof getFairUsageSnapshot> | undefined;
-    if (body.forceRefresh) {
-      const userKey = resolveQuotaUserKey(req);
-      const planTier = resolveQuotaPlanTier(req);
-      const regenQuota = consumeFairUsageQuota(userKey, 'individualMealRegen', planTier);
-      if (!regenQuota.allowed) {
-        res.status(429).json({
-          imageUrl: null,
-          errorCode: 'FAIR_USAGE_LIMIT_REACHED',
-          error: regenQuota.snapshot.individualMealRegen.blockedMessage,
-          fairUsage: regenQuota.snapshot,
-        });
-        return;
-      }
-      regenFairUsageSnapshot = regenQuota.snapshot;
-    }
-
     const cuisineStyle = String(body.cuisineStyle || 'Healthy British').trim().slice(0, 60);
     const primaryProtein = String(body.primaryProtein || '').trim().slice(0, 80);
-    const slot = String(body.slot || 'Dinner').trim().slice(0, 30);
 
     const parsedIngredients = Array.isArray(body.ingredients)
       ? body.ingredients
-          .map((i) => {
-            const name = String(i?.name || i?.item || '').trim();
-            const qty = String(i?.quantityLabel || '').trim();
-            const cat = String(i?.category || '').trim();
-            return { name, qty, cat };
-          })
+          .map((i) => ({
+            name: String(i?.name || i?.item || '').trim(),
+          }))
           .filter((i) => Boolean(i.name))
       : [];
 
-    const coreIngredientsText = parsedIngredients
-      .filter((i) => i.cat !== 'Herbs & Spices')
-      .slice(0, 10)
-      .map((i) => (i.qty ? `${i.name} (${i.qty})` : i.name))
-      .join(', ');
-
-    const herbsAndSpicesText = parsedIngredients
-      .filter((i) => i.cat === 'Herbs & Spices')
-      .slice(0, 6)
-      .map((i) => i.name)
-      .join(', ');
-
-    const methodCue = Array.isArray(body.cookingMethodSteps)
-      ? body.cookingMethodSteps
-          .map((s) => String(s || '').trim())
-          .filter(Boolean)
-          .slice(0, 3)
-          .join(' ')
-          .slice(0, 260)
-      : '';
-
-    const cacheKey = buildDishImageCacheKey({
+    const existingUrl = resolveCachedDishImageUrl({
       title,
       cuisineStyle,
       primaryProtein,
       ingredients: parsedIngredients,
     });
-    const hash = getDishImageHash(cacheKey);
 
-    if (!body.forceRefresh) {
-      const existingUrl = resolveCachedDishImageUrl({
-        title,
-        cuisineStyle,
-        primaryProtein,
-        ingredients: parsedIngredients,
-      });
-      if (existingUrl) {
-        res.status(200).json({
-          imageUrl: existingUrl,
-          cached: true,
-          model: 'gemini-3.1-flash-lite-image',
-        });
-        return;
-      }
-    }
-
-    const ai = getAiClient();
-    if (!ai) {
+    if (existingUrl) {
       res.status(200).json({
-        imageUrl: null,
-        errorCode: 'KEY_MISSING',
-        error: 'Gemini image service is unavailable until a paid Gemini API key is configured.',
+        imageUrl: existingUrl,
+        cached: true,
+        basicKeyMode: true,
       });
       return;
     }
 
-    const inFlightKey = `${hash}:${body.forceRefresh ? 'refresh' : 'std'}`;
-    const existingPromise = inFlightDishImageRequests.get(inFlightKey);
-    if (existingPromise) {
-      const result = await existingPromise;
-      res.status(200).json({ ...result, cached: Boolean(result.imageUrl), model: 'gemini-3.1-flash-lite-image' });
-      return;
-    }
-
-    const generationPromise = (async (): Promise<{
-      imageUrl: string | null;
-      errorCode?: string;
-      error?: string;
-    }> => {
-      const imagePrompt = [
-        `Editorial food photo of plated "${title}" (${cuisineStyle} ${slot}), protein: ${primaryProtein || title}.`,
-        coreIngredientsText ? `Ingredients visible: ${coreIngredientsText}.` : '',
-        herbsAndSpicesText ? `Seasoning/garnish: ${herbsAndSpicesText}.` : '',
-        methodCue ? `Method finish: ${methodCue}.` : '',
-        `Clean stoneware plate, warm daylight, 45-deg angle, natural textures only, no text or extra unmentioned sides.`,
-      ]
-        .filter(Boolean)
-        .join(' ');
-
-      const maxAttempts = 2;
-      let lastErr: unknown = null;
-
-      try {
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-          try {
-            const response = await withAiTimeout(
-              ai.models.generateContent({
-                model: 'gemini-3.1-flash-lite-image',
-                contents: {
-                  parts: [{ text: imagePrompt }],
-                },
-                config: {
-                  imageConfig: {
-                    aspectRatio: '16:9',
-                  },
-                },
-              }),
-              35000
-            );
-
-            for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-              if (part.inlineData?.data) {
-                const mime = part.inlineData.mimeType || 'image/png';
-                const savedUrl = saveDishImageToDisk(hash, part.inlineData.data, mime);
-                const finalUrl = savedUrl
-                  ? body.forceRefresh
-                    ? `${savedUrl}?v=${Date.now()}`
-                    : savedUrl
-                  : `data:${mime};base64,${part.inlineData.data}`;
-                return { imageUrl: finalUrl };
-              }
-            }
-
-            lastErr = new Error('No image part returned from Gemini image model.');
-          } catch (err) {
-            lastErr = err;
-            const errMsg = err instanceof Error ? err.message : String(err || '');
-            const errLower = errMsg.toLowerCase();
-            const isFreeTierZero =
-              errLower.includes('free_tier') && errLower.includes('limit: 0');
-            const isHardAuthOrBilling =
-              isFreeTierZero ||
-              errMsg.includes('402') ||
-              errLower.includes('prepayment credits') ||
-              errMsg.includes('403') ||
-              errMsg.includes('PERMISSION_DENIED') ||
-              errMsg.includes('API_KEY_INVALID');
-
-            if (isHardAuthOrBilling || attempt >= maxAttempts) {
-              break;
-            }
-            // Brief exponential backoff for transient 429 / timeout / network errors
-            await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
-          }
-        }
-
-        const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr || '');
-        const errLower = errMsg.toLowerCase();
-        console.warn('[generate-dish-image] Failed for dish:', title, errMsg.slice(0, 320));
-
-        if (errLower.includes('free_tier') && errLower.includes('limit: 0')) {
-          return {
-            imageUrl: null,
-            errorCode: 'KEY_PERMISSION',
-            error:
-              'Gemini dish photo generation requires a billing-enabled paid Gemini API key in Settings > Secrets.',
-          };
-        }
-        if (errMsg.includes('402') || errLower.includes('prepayment credits')) {
-          return {
-            imageUrl: null,
-            errorCode: 'BILLING_DEPLETED',
-            error:
-              'Gemini API billing credits are depleted on the connected Google Cloud project — top up billing to generate dish photos.',
-          };
-        }
-        if (
-          errMsg.includes('403') ||
-          errMsg.includes('PERMISSION_DENIED') ||
-          errMsg.includes('API_KEY_INVALID')
-        ) {
-          return {
-            imageUrl: null,
-            errorCode: 'KEY_PERMISSION',
-            error:
-              'Gemini image generation requires an active paid Gemini API key in Settings > Secrets.',
-          };
-        }
-        if (
-          errMsg.includes('429') ||
-          errMsg.includes('RESOURCE_EXHAUSTED') ||
-          errLower.includes('quota')
-        ) {
-          return {
-            imageUrl: null,
-            errorCode: 'QUOTA_EXCEEDED',
-            error:
-              'Gemini image rate limit reached temporarily — click Retry Exact Dish Photo shortly.',
-          };
-        }
-        return {
-          imageUrl: null,
-          errorCode: 'GENERATION_FAILED',
-          error:
-            'Unable to generate exact dish photo right now — click Retry Exact Dish Photo to try again.',
-        };
-      } finally {
-        inFlightDishImageRequests.delete(inFlightKey);
-      }
-    })();
-
-    inFlightDishImageRequests.set(inFlightKey, generationPromise);
-    const result = await generationPromise;
+    // Paid-only Gemini image generation models are disabled in basic API key mode.
     res.status(200).json({
-      ...result,
+      imageUrl: null,
       cached: false,
-      model: 'gemini-3.1-flash-lite-image',
-      ...(regenFairUsageSnapshot ? { fairUsage: regenFairUsageSnapshot } : {}),
+      basicKeyMode: true,
     });
   });
 }

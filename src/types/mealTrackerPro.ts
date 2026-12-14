@@ -150,6 +150,7 @@ export interface ProBudgetTierSuggestion {
   weeklyGbp: number;
   fourteenDayGbp: number;
   description: string;
+  recommendedMeatQualityTier?: MeatQualityTier;
 }
 
 export interface ProStage1Interpretation {

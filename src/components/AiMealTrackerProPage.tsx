@@ -3,7 +3,6 @@ import {
   Bookmark,
   BookmarkCheck,
   Calendar,
-  Camera,
   Check,
   ChefHat,
   ChevronDown,
@@ -60,6 +59,7 @@ import {
   type MeatPreferenceLevel,
   type MeatQualityTier,
   type PlannerLocationContext,
+  type ProBudgetTierSuggestion,
   type ProDietaryType,
   type ProFitnessGoalId,
   type ProGeneratedMealPlan,
@@ -752,22 +752,12 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     }
     return {};
   });
-  const [isGeneratingDishImage, setIsGeneratingDishImage] = useState<boolean>(false);
-  const [dishImageError, setDishImageError] = useState<string | null>(null);
-  const [generatingDishKeys, setGeneratingDishKeys] = useState<Record<string, boolean>>({});
-  const [autoPhotoPausedReason, setAutoPhotoPausedReason] = useState<string | null>(null);
-  const [autoPhotoTriggerCounter, setAutoPhotoTriggerCounter] = useState<number>(0);
-  const [scrolledDayNumbers, setScrolledDayNumbers] = useState<number[]>([]);
-  const [forceGenerateAllVisible, setForceGenerateAllVisible] = useState<boolean>(false);
   const [brokenDishImageUrls, setBrokenDishImageUrls] = useState<Record<string, boolean>>({});
 
   const dishImagesByKeyRef = useRef<Record<string, string>>(dishImagesByKey);
   useEffect(() => {
     dishImagesByKeyRef.current = dishImagesByKey;
   }, [dishImagesByKey]);
-
-  const retriedBrokenDishKeysRef = useRef<Set<string>>(new Set());
-  const dayCardElementsRef = useRef<Map<number, HTMLElement>>(new Map());
 
   const autoExcludedMeatIdsRef = useRef<Set<string>>(new Set());
 
@@ -781,6 +771,19 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
   const [isResolvingLocation, setIsResolvingLocation] = useState<boolean>(false);
   const [selectedStoreForList, setSelectedStoreForList] = useState<string | null>(null);
   const [isExportingXlsx, setIsExportingXlsx] = useState<boolean>(false);
+
+  // Sequence guards & debounce timer for ultra-responsive dynamic budget / meat-cut / supermarket recalculation
+  const planRecalcSeqRef = useRef<number>(0);
+  const storesRecalcSeqRef = useRef<number>(0);
+  const budgetInputDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (budgetInputDebounceRef.current) {
+        clearTimeout(budgetInputDebounceRef.current);
+      }
+    };
+  }, []);
 
   // Status Toast Banner
   const [statusBanner, setStatusBanner] = useState<{
@@ -1830,15 +1833,23 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     locCtx: PlannerLocationContext,
     tierOverride?: MeatQualityTier,
     areaQueryOverride?: string,
-    openStoresTab = false
+    openStoresTab = false,
+    options?: {
+      fastRecalc?: boolean;
+      weeklyBudgetGbp?: number;
+    }
   ): Promise<LocalStoreSearchResponse | null> => {
+    const reqSeq = ++storesRecalcSeqRef.current;
     const activeTier = tierOverride || plan.meatQualityTier || meatQualityTier;
     const effectiveQuery =
       (areaQueryOverride !== undefined ? areaQueryOverride : localAreaQuery).trim() ||
       locCtx.locationQuery ||
       locCtx.displayLabel ||
       'Rushden NN10';
-    const useCoords = !areaQueryOverride && typeof locCtx.latitude === 'number' && typeof locCtx.longitude === 'number';
+    const useCoords =
+      !areaQueryOverride &&
+      typeof locCtx.latitude === 'number' &&
+      typeof locCtx.longitude === 'number';
 
     setIsSearchingStores(true);
     if (openStoresTab) {
@@ -1854,13 +1865,20 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           longitude: useCoords ? locCtx.longitude : undefined,
           meatQualityTier: activeTier,
           dietaryType,
+          weeklyBudgetGbp: options?.weeklyBudgetGbp ?? plan.weeklyBudgetGbp,
+          skipLiveSearch: Boolean(options?.fastRecalc),
           shoppingList: plan.shoppingList,
         }),
       });
       if (!response.ok) return null;
       const data = (await response.json()) as LocalStoreSearchResponse;
+      if (reqSeq !== storesRecalcSeqRef.current) {
+        return null;
+      }
       setStoreComparison(data);
-      setSelectedStoreForList(null);
+      setSelectedStoreForList((prev) =>
+        prev && data.stores.some((s) => s.storeName === prev) ? prev : null
+      );
       persistProWorkspace(
         stage1Interpretation,
         plan,
@@ -1880,7 +1898,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       }
       return data;
     } catch {
-      if (openStoresTab) {
+      if (openStoresTab && reqSeq === storesRecalcSeqRef.current) {
         setStatusBanner({
           tone: 'amber',
           message: 'Could not complete local supermarket price lookup — please retry.',
@@ -1888,11 +1906,13 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       }
       return null;
     } finally {
-      setIsSearchingStores(false);
+      if (reqSeq === storesRecalcSeqRef.current) {
+        setIsSearchingStores(false);
+      }
     }
   };
 
-  // Shared helper: Recalculate Budgeted 14-Day Plan, Recipes & Shopping List
+  // Shared helper: Recalculate Budgeted 14-Day Plan, Recipes, Shopping List & Cheapest Local Supermarkets
   const runGenerateBudgeted14DayPlan = async (
     weeklyBudgetToUse: number,
     interpretationOverride?: ProStage1Interpretation | null,
@@ -1901,8 +1921,13 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       locationOverride?: PlannerLocationContext;
       meatQualityOverride?: MeatQualityTier;
       autoLoadLocalStores?: boolean;
+      isBudgetRecalculation?: boolean;
+      preserveActiveTab?: boolean;
+      scrollOnComplete?: boolean;
+      fastStoreRecalc?: boolean;
     }
   ) => {
+    const isBudgetRecalculation = Boolean(options?.isBudgetRecalculation);
     if (isPlannerLockedForAccess) {
       setStatusBanner({
         tone: 'amber',
@@ -1912,13 +1937,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       });
       return;
     }
-    if (isPlannerFairUsageBlocked && fairUsage) {
+    if (!isBudgetRecalculation && isPlannerFairUsageBlocked && fairUsage) {
       setStatusBanner({
         tone: 'amber',
         message: fairUsage.mealPlanner.blockedMessage,
       });
       return;
     }
+    const reqSeq = ++planRecalcSeqRef.current;
     const effectiveLoc = options?.locationOverride || plannerLocation;
     const effectiveTier = options?.meatQualityOverride || meatQualityTier;
     const fx = effectiveLoc.fxPerGbp || activeFxPerGbp || 1;
@@ -1945,6 +1971,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           questionnaire: questionnairePayload,
           weeklyBudgetGbp: parsedWeekly,
           variationSeed: Date.now() % 10000,
+          isBudgetRecalculation,
           quotaUserKey,
           userTier: effectiveQuotaTier,
         }),
@@ -1954,6 +1981,9 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         error?: string;
         errorCode?: string;
       };
+      if (reqSeq !== planRecalcSeqRef.current) {
+        return undefined;
+      }
       if (payload?.fairUsage) {
         setFairUsage(payload.fairUsage);
       }
@@ -1971,17 +2001,17 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       }
       const plan = ensureHerbsAndSpicesInPlan(payload);
       setGeneratedPlan(plan);
-      setStoreComparison(null);
-      setSelectedStoreForList(null);
-      setActiveWorkspaceTab('planner');
-      setAutoPhotoPausedReason(null);
-      setScrolledDayNumbers([]);
-      setForceGenerateAllVisible(false);
-      setAutoPhotoTriggerCounter((c) => c + 1);
+      if (!isBudgetRecalculation) {
+        setStoreComparison(null);
+        setSelectedStoreForList(null);
+      }
+      if (!options?.preserveActiveTab) {
+        setActiveWorkspaceTab('planner');
+      }
       persistProWorkspace(
         activeInterpretation,
         plan,
-        null,
+        isBudgetRecalculation ? storeComparison : null,
         String(parsedWeekly),
         undefined,
         undefined,
@@ -1989,45 +2019,66 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         effectiveLoc
       );
       markUserRanAiMealPlanner(currentUserId);
-      const visitorUsageResult = consumeFreeVisitorPlannerTest();
+      const visitorUsageResult = isBudgetRecalculation ? null : consumeFreeVisitorPlannerTest();
       const updatedPlannerUsage = payload?.fairUsage?.mealPlanner;
       const planSym = plan.currencySymbol || effectiveLoc.currencySymbol || '£';
       const areaNote = plan.locationLabel ? ` tailored to ${plan.locationLabel}` : '';
-      const baseSuccess = `Recalculated 14-Day Meal Plan${areaNote}, ${plan.shoppingList.length}-item Weekly Shopping List & Hydration Schedule for ${formatPlanMoney(parsedWeekly, planSym)}/week (generated ${formatDateDdMmYyyy(plan.generatedAtIso)})!`;
+      const cutLabel =
+        dietaryType === 'meat_eater'
+          ? ` · ${MEAT_QUALITY_TIERS.find((t) => t.id === effectiveTier)?.shortLabel || 'Everyday Value'}`
+          : '';
+      const baseSuccess = isBudgetRecalculation
+        ? `Updated Weekly Budget (${formatPlanMoney(parsedWeekly, planSym)}/wk${cutLabel}), ${plan.shoppingList.length}-item Shopping List & Cheapest Local Supermarkets${areaNote}.`
+        : `Recalculated 14-Day Meal Plan${areaNote}, ${plan.shoppingList.length}-item Weekly Shopping List & Hydration Schedule for ${formatPlanMoney(parsedWeekly, planSym)}/week (generated ${formatDateDdMmYyyy(plan.generatedAtIso)})!`;
       setStatusBanner({
-        tone: isUnregisteredVisitorMode
-          ? visitorUsageResult.remainingNow === 0
-            ? 'amber'
-            : 'emerald'
-          : !hasPrivilegedUnlimitedAccess && updatedPlannerUsage?.reminderActive
-            ? 'amber'
-            : 'emerald',
-        message: isUnregisteredVisitorMode
-          ? `${baseSuccess} — Unique Visitor Trial: ${visitorUsageResult.usedNow} of ${effectiveMaxFreePlannerTests} free tries used (${visitorUsageResult.remainingNow} remaining).`
-          : !hasPrivilegedUnlimitedAccess && updatedPlannerUsage?.policyNotice
-            ? `${baseSuccess} — ${updatedPlannerUsage.policyNotice}`
-            : baseSuccess,
+        tone:
+          visitorUsageResult && isUnregisteredVisitorMode
+            ? visitorUsageResult.remainingNow === 0
+              ? 'amber'
+              : 'emerald'
+            : !isBudgetRecalculation &&
+                !hasPrivilegedUnlimitedAccess &&
+                updatedPlannerUsage?.reminderActive
+              ? 'amber'
+              : 'emerald',
+        message:
+          visitorUsageResult && isUnregisteredVisitorMode
+            ? `${baseSuccess} — Unique Visitor Trial: ${visitorUsageResult.usedNow} of ${effectiveMaxFreePlannerTests} free tries used (${visitorUsageResult.remainingNow} remaining).`
+            : !isBudgetRecalculation &&
+                !hasPrivilegedUnlimitedAccess &&
+                updatedPlannerUsage?.policyNotice
+              ? `${baseSuccess} — ${updatedPlannerUsage.policyNotice}`
+              : baseSuccess,
       });
 
-      // Automatically pre-fetch local supermarket comparison for the scheduled meals in background
+      // Automatically refresh local supermarket comparison for the updated scheduled meals & shopping list
       if (options?.autoLoadLocalStores !== false) {
-        void fetchLocalStoresForPlan(plan, effectiveLoc, effectiveTier, undefined, false);
+        void fetchLocalStoresForPlan(plan, effectiveLoc, effectiveTier, undefined, false, {
+          fastRecalc: options?.fastStoreRecalc ?? isBudgetRecalculation,
+          weeklyBudgetGbp: parsedWeekly,
+        });
       }
 
-      setTimeout(() => {
-        document
-          .getElementById(scrollTargetId)
-          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 100);
+      if (options?.scrollOnComplete !== false) {
+        setTimeout(() => {
+          document
+            .getElementById(scrollTargetId)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 100);
+      }
       return plan;
     } catch {
-      setStatusBanner({
-        tone: 'amber',
-        message: 'Unable to build your 14-day meal plan right now — please retry.',
-      });
+      if (reqSeq === planRecalcSeqRef.current) {
+        setStatusBanner({
+          tone: 'amber',
+          message: 'Unable to build your 14-day meal plan right now — please retry.',
+        });
+      }
       return null;
     } finally {
-      setIsGeneratingPlan(false);
+      if (reqSeq === planRecalcSeqRef.current) {
+        setIsGeneratingPlan(false);
+      }
     }
   };
 
@@ -2211,46 +2262,185 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     });
   };
 
-  // Stage 2: Confirm / Update Weekly Budget -> Recalculate budgeted 14-day meal plan, recipes & shopping list
+  // Map suggested weekly budget tier <-> Meat Cut Quality deterministically
+  const mapBudgetTierIdToMeatQuality = (
+    tierId: 'saver' | 'balanced' | 'premium'
+  ): MeatQualityTier => {
+    if (tierId === 'premium') return 'premium_artisan';
+    if (tierId === 'balanced') return 'butcher_choice';
+    return 'standard';
+  };
+
+  const inferMeatQualityTierForBudget = (
+    budgetNum: number,
+    tiers?: ProBudgetTierSuggestion[]
+  ): MeatQualityTier => {
+    const activeTiers = tiers || stage1Interpretation?.suggestedBudgetTiers;
+    const saver = activeTiers?.find((t) => t.id === 'saver')?.weeklyGbp;
+    const balanced = activeTiers?.find((t) => t.id === 'balanced')?.weeklyGbp;
+    const premium = activeTiers?.find((t) => t.id === 'premium')?.weeklyGbp;
+
+    const fx = activeFxPerGbp || 1;
+    const adults = Math.max(1, householdAdults);
+    const saverRef = saver ?? Math.round(36 * adults * fx);
+    const balancedRef = balanced ?? Math.round(52 * adults * fx);
+    const premiumRef = premium ?? Math.round(72 * adults * fx);
+
+    const lowerMid = (saverRef + balancedRef) / 2;
+    const upperMid = (balancedRef + premiumRef) / 2;
+
+    if (budgetNum < lowerMid) return 'standard';
+    if (budgetNum < upperMid) return 'butcher_choice';
+    return 'premium_artisan';
+  };
+
+  // Dynamic Tier Click: Smart Value Saver / Balanced Variety / Prime Cuts & Extra Variety
+  // Updates Weekly Budget + Meat Cut Quality + 14-Day Plan + Shopping List + Cheapest Local Supermarkets immediately!
+  const handleSelectSuggestedBudgetTier = async (tier: ProBudgetTierSuggestion) => {
+    if (budgetInputDebounceRef.current) {
+      clearTimeout(budgetInputDebounceRef.current);
+      budgetInputDebounceRef.current = null;
+    }
+    const nextBudget = tier.weeklyGbp;
+    const nextMeatTier: MeatQualityTier =
+      dietaryType === 'meat_eater'
+        ? tier.recommendedMeatQualityTier || mapBudgetTierIdToMeatQuality(tier.id)
+        : meatQualityTier;
+
+    setWeeklyBudgetInput(String(nextBudget));
+    if (dietaryType === 'meat_eater') {
+      setMeatQualityTier(nextMeatTier);
+    }
+
+    await runGenerateBudgeted14DayPlan(
+      nextBudget,
+      stage1Interpretation,
+      'pro-results-workbench',
+      {
+        locationOverride: plannerLocation,
+        meatQualityOverride: nextMeatTier,
+        autoLoadLocalStores: true,
+        isBudgetRecalculation: Boolean(generatedPlan),
+        preserveActiveTab: true,
+        scrollOnComplete: false,
+        fastStoreRecalc: true,
+      }
+    );
+  };
+
+  // Dynamic Custom Budget Input: syncs Meat Cut Quality immediately & debounces full Shopping List + Cheapest Supermarkets recalculation
+  const handleWeeklyBudgetInputChange = (rawValue: string) => {
+    setWeeklyBudgetInput(rawValue);
+    if (budgetInputDebounceRef.current) {
+      clearTimeout(budgetInputDebounceRef.current);
+      budgetInputDebounceRef.current = null;
+    }
+
+    const parsed = Number(rawValue);
+    const minBudgetLocal = Math.max(15, Math.round(22 * activeFxPerGbp));
+    if (!Number.isFinite(parsed) || parsed < minBudgetLocal) {
+      return;
+    }
+
+    const nextMeatTier: MeatQualityTier =
+      dietaryType === 'meat_eater' ? inferMeatQualityTierForBudget(parsed) : meatQualityTier;
+    if (dietaryType === 'meat_eater') {
+      setMeatQualityTier(nextMeatTier);
+    }
+
+    if (generatedPlan || stage1Interpretation) {
+      budgetInputDebounceRef.current = setTimeout(() => {
+        budgetInputDebounceRef.current = null;
+        void runGenerateBudgeted14DayPlan(
+          parsed,
+          stage1Interpretation,
+          'pro-results-workbench',
+          {
+            locationOverride: plannerLocation,
+            meatQualityOverride: nextMeatTier,
+            autoLoadLocalStores: true,
+            isBudgetRecalculation: Boolean(generatedPlan),
+            preserveActiveTab: true,
+            scrollOnComplete: false,
+            fastStoreRecalc: true,
+          }
+        );
+      }, 420);
+    }
+  };
+
+  // Stage 2: Confirm / Update Weekly Budget -> Recalculate budgeted 14-day meal plan, recipes, shopping list & cheapest supermarkets
   const handleStage2GenerateBudgetedPlan = async () => {
+    if (budgetInputDebounceRef.current) {
+      clearTimeout(budgetInputDebounceRef.current);
+      budgetInputDebounceRef.current = null;
+    }
     setStatusBanner(null);
     const minBudgetLocal = Math.max(15, Math.round(22 * activeFxPerGbp));
     const parsedWeekly = Math.max(
       minBudgetLocal,
       Number(weeklyBudgetInput) || Math.round(48 * activeFxPerGbp)
     );
+    const syncedMeatTier: MeatQualityTier =
+      dietaryType === 'meat_eater' ? inferMeatQualityTierForBudget(parsedWeekly) : meatQualityTier;
+    if (dietaryType === 'meat_eater') {
+      setMeatQualityTier(syncedMeatTier);
+    }
     await runGenerateBudgeted14DayPlan(parsedWeekly, stage1Interpretation, 'pro-results-workbench', {
       locationOverride: plannerLocation,
-      meatQualityOverride: meatQualityTier,
+      meatQualityOverride: syncedMeatTier,
       autoLoadLocalStores: true,
+      isBudgetRecalculation: Boolean(generatedPlan),
+      preserveActiveTab: true,
+      scrollOnComplete: true,
+      fastStoreRecalc: true,
     });
   };
 
   // Quick Meat Cut Quality Switch inside Results Workbench / Cheapest Local Stores
   const handleChangeMeatQualityInResults = async (nextTier: MeatQualityTier) => {
+    if (budgetInputDebounceRef.current) {
+      clearTimeout(budgetInputDebounceRef.current);
+      budgetInputDebounceRef.current = null;
+    }
     setMeatQualityTier(nextTier);
     if (!generatedPlan) return;
-    const prevTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier);
-    const nextTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === nextTier);
-    const prevFactor = 0.58 + 0.42 * (prevTierSpec?.multiplier || 1);
-    const nextFactor = 0.58 + 0.42 * (nextTierSpec?.multiplier || 1);
-    const currentBudgetNum = Math.max(
-      15,
-      Number(weeklyBudgetInput) || generatedPlan.weeklyBudgetGbp
+
+    const matchingSuggestedTier = stage1Interpretation?.suggestedBudgetTiers?.find(
+      (t) =>
+        (t.recommendedMeatQualityTier || mapBudgetTierIdToMeatQuality(t.id)) === nextTier
     );
-    const scaledBudget = Math.max(
-      Math.round(22 * activeFxPerGbp),
-      Math.round((currentBudgetNum * nextFactor) / prevFactor)
-    );
-    setWeeklyBudgetInput(String(scaledBudget));
+    let nextBudget: number;
+    if (matchingSuggestedTier) {
+      nextBudget = matchingSuggestedTier.weeklyGbp;
+    } else {
+      const prevTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier);
+      const nextTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === nextTier);
+      const prevFactor = 0.58 + 0.42 * (prevTierSpec?.multiplier || 1);
+      const nextFactor = 0.58 + 0.42 * (nextTierSpec?.multiplier || 1);
+      const currentBudgetNum = Math.max(
+        15,
+        Number(weeklyBudgetInput) || generatedPlan.weeklyBudgetGbp
+      );
+      nextBudget = Math.max(
+        Math.round(22 * activeFxPerGbp),
+        Math.round((currentBudgetNum * nextFactor) / prevFactor)
+      );
+    }
+
+    setWeeklyBudgetInput(String(nextBudget));
     await runGenerateBudgeted14DayPlan(
-      scaledBudget,
+      nextBudget,
       stage1Interpretation,
       'pro-results-workbench',
       {
         locationOverride: plannerLocation,
         meatQualityOverride: nextTier,
         autoLoadLocalStores: true,
+        isBudgetRecalculation: true,
+        preserveActiveTab: true,
+        scrollOnComplete: false,
+        fastStoreRecalc: true,
       }
     );
   };
@@ -2576,10 +2766,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       persistCachedDishImages(next);
       return next;
     });
-    if (!retriedBrokenDishKeysRef.current.has(key)) {
-      retriedBrokenDishKeysRef.current.add(key);
-      void generateDishPhotoForRecipe(meal, false);
-    }
   };
 
   const activeModalDishPhotoUrl = useMemo(() => {
@@ -2598,183 +2784,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     }
     return null;
   }, [activeModalRecipe, dishImagesByKey, brokenDishImageUrls]);
-
-  const generateDishPhotoForRecipe = async (
-    meal: ProMealRecipe,
-    forceRefresh = false
-  ): Promise<{ ok: boolean; errorCode?: string; error?: string }> => {
-    const key = getDishPhotoCacheKey(meal);
-    if (!forceRefresh && getDishPhotoForRecipe(meal)) {
-      setDishImageError(null);
-      return { ok: true };
-    }
-
-    if (forceRefresh && isSwapFairUsageBlocked && fairUsage) {
-      setDishImageError(fairUsage.individualMealRegen.blockedMessage);
-      return {
-        ok: false,
-        errorCode: 'FAIR_USAGE_LIMIT_REACHED',
-        error: fairUsage.individualMealRegen.blockedMessage,
-      };
-    }
-
-    setIsGeneratingDishImage(true);
-    setGeneratingDishKeys((prev) => ({ ...prev, [key]: true }));
-    setDishImageError(null);
-    try {
-      const res = await fetch('/api/meal-tracker-pro/generate-dish-image', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-jsc-user-key': quotaUserKey,
-          'x-jsc-user-tier': effectiveQuotaTier,
-        },
-        body: JSON.stringify({
-          title: meal.title,
-          slot: meal.slot,
-          cuisineStyle: meal.cuisineStyle,
-          primaryProtein: meal.primaryProtein,
-          ingredients: meal.ingredients,
-          cookingMethodSteps: meal.cookingMethodSteps,
-          forceRefresh,
-          quotaUserKey,
-          userTier: effectiveQuotaTier,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        imageUrl?: string | null;
-        error?: string;
-        errorCode?: string;
-        fairUsage?: FairUsageSnapshot;
-      };
-      if (data?.fairUsage) {
-        setFairUsage(data.fairUsage);
-      }
-      if (data?.imageUrl) {
-        setAutoPhotoPausedReason(null);
-        setDishImagesByKey((prev) => {
-          const next = {
-            ...prev,
-            [key]: data.imageUrl as string,
-          };
-          dishImagesByKeyRef.current = next;
-          persistCachedDishImages(next);
-          return next;
-        });
-        if (
-          forceRefresh &&
-          !hasPrivilegedUnlimitedAccess &&
-          data?.fairUsage?.individualMealRegen?.policyNotice
-        ) {
-          setStatusBanner({
-            tone: 'amber',
-            message: data.fairUsage.individualMealRegen.policyNotice,
-          });
-        }
-        return { ok: true };
-      } else {
-        const msg = data?.error || 'Could not generate dish photo right now.';
-        setDishImageError(msg);
-        return { ok: false, errorCode: data?.errorCode, error: msg };
-      }
-    } catch {
-      const msg = 'Could not connect to AI dish photo generator.';
-      setDishImageError(msg);
-      return { ok: false, errorCode: 'NETWORK', error: msg };
-    } finally {
-      setIsGeneratingDishImage(false);
-      setGeneratingDishKeys((prev) => {
-        if (!prev[key]) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }
-  };
-
-  useEffect(() => {
-    if (!activeModalRecipe) return;
-    const key = getDishPhotoCacheKey(activeModalRecipe);
-    if (
-      dishImagesByKey[key] ||
-      (activeModalRecipe.dishImageUrl &&
-        !activeModalRecipe.dishImageUrl.startsWith('data:image/svg+xml;utf8,'))
-    ) {
-      setDishImageError(null);
-      return;
-    }
-
-    let cancelled = false;
-    setIsGeneratingDishImage(true);
-    setGeneratingDishKeys((prev) => ({ ...prev, [key]: true }));
-    setDishImageError(null);
-
-    fetch('/api/meal-tracker-pro/generate-dish-image', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-jsc-user-key': quotaUserKey,
-        'x-jsc-user-tier': effectiveQuotaTier,
-      },
-      body: JSON.stringify({
-        title: activeModalRecipe.title,
-        slot: activeModalRecipe.slot,
-        cuisineStyle: activeModalRecipe.cuisineStyle,
-        primaryProtein: activeModalRecipe.primaryProtein,
-        ingredients: activeModalRecipe.ingredients,
-        cookingMethodSteps: activeModalRecipe.cookingMethodSteps,
-        forceRefresh: false,
-        quotaUserKey,
-        userTier: effectiveQuotaTier,
-      }),
-    })
-      .then((res) => res.json())
-      .then((data: { imageUrl?: string | null; error?: string; errorCode?: string }) => {
-        if (cancelled) return;
-        if (data?.imageUrl) {
-          setAutoPhotoPausedReason(null);
-          setDishImagesByKey((prev) => {
-            const next = {
-              ...prev,
-              [key]: data.imageUrl as string,
-            };
-            dishImagesByKeyRef.current = next;
-            persistCachedDishImages(next);
-            return next;
-          });
-        } else {
-          setDishImageError(data?.error || 'Could not generate dish photo right now.');
-          if (
-            data?.errorCode === 'BILLING_DEPLETED' ||
-            data?.errorCode === 'KEY_MISSING' ||
-            data?.errorCode === 'KEY_PERMISSION' ||
-            data?.errorCode === 'QUOTA_EXCEEDED'
-          ) {
-            setAutoPhotoPausedReason(data?.error || 'AI photo generation paused.');
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDishImageError('Could not connect to AI dish photo generator.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsGeneratingDishImage(false);
-          setGeneratingDishKeys((prev) => {
-            if (!prev[key]) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeModalRecipe, dishImagesByKey]);
 
   const openRecipeModal = (dayNumber: number, slot: ProMealSlot, startInEditMode = false) => {
     if (!generatedPlan) return;
@@ -3134,219 +3143,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     if (plannerWeekView === 'week2') return generatedPlan.days.filter((d) => d.weekNumber === 2);
     return generatedPlan.days;
   }, [generatedPlan, plannerWeekView]);
-
-  const visibleMealsPhotoStats = useMemo(() => {
-    const seen = new Set<string>();
-    const pending: ProMealRecipe[] = [];
-    let readyCount = 0;
-    for (const day of visibleDays) {
-      for (const slot of ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const) {
-        const meal = day.meals[slot];
-        const key = getDishPhotoCacheKey(meal);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const existing =
-          dishImagesByKey[key] ||
-          (meal.dishImageUrl && !meal.dishImageUrl.startsWith('data:image/svg+xml;utf8,')
-            ? meal.dishImageUrl
-            : null);
-        if (existing) {
-          readyCount++;
-        } else {
-          pending.push(meal);
-        }
-      }
-    }
-    return {
-      totalUnique: seen.size,
-      readyCount,
-      pendingMeals: pending,
-      generatingCount: Object.keys(generatingDishKeys).length,
-    };
-  }, [visibleDays, dishImagesByKey, generatingDishKeys]);
-
-  // Observe visible planner Day cards so uncached Gemini photos generate progressively as the user scrolls down
-  useEffect(() => {
-    if (!generatedPlan || activeWorkspaceTab !== 'planner') return;
-
-    // Immediately seed the first 2 visible days so top dish photos always begin generating right away
-    const initialDayNums = visibleDays.slice(0, 2).map((d) => d.dayNumber);
-    if (initialDayNums.length > 0) {
-      setScrolledDayNumbers((prev) => {
-        const merged = new Set(prev);
-        let changed = false;
-        for (const n of initialDayNums) {
-          if (!merged.has(n)) {
-            merged.add(n);
-            changed = true;
-          }
-        }
-        return changed ? Array.from(merged).sort((a, b) => a - b) : prev;
-      });
-    }
-
-    if (typeof IntersectionObserver === 'undefined') {
-      setScrolledDayNumbers(visibleDays.map((d) => d.dayNumber));
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const newlyVisible: number[] = [];
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const dn = Number((entry.target as HTMLElement).dataset.dayNumber || 0);
-            if (dn > 0) {
-              newlyVisible.push(dn);
-              observer.unobserve(entry.target);
-            }
-          }
-        }
-        if (newlyVisible.length > 0) {
-          setScrolledDayNumbers((prev) => {
-            const merged = new Set(prev);
-            newlyVisible.forEach((n) => merged.add(n));
-            return Array.from(merged).sort((a, b) => a - b);
-          });
-        }
-      },
-      {
-        rootMargin: '260px 0px',
-        threshold: 0.01,
-      }
-    );
-
-    visibleDays.forEach((day) => {
-      const el = dayCardElementsRef.current.get(day.dayNumber);
-      if (el) {
-        observer.observe(el);
-      }
-    });
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [generatedPlan, activeWorkspaceTab, plannerWeekView, visibleDays]);
-
-  // Proactively generate Gemini dish photos only for days scrolled into view (or all if requested via toolbar)
-  useEffect(() => {
-    if (!generatedPlan || activeWorkspaceTab !== 'planner' || autoPhotoPausedReason) return;
-
-    const targetDays = forceGenerateAllVisible
-      ? visibleDays
-      : visibleDays.filter((day) => scrolledDayNumbers.includes(day.dayNumber));
-
-    if (targetDays.length === 0) return;
-
-    const queue: ProMealRecipe[] = [];
-    const queuedKeys = new Set<string>();
-    for (const day of targetDays) {
-      for (const slot of ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const) {
-        const meal = day.meals[slot];
-        const key = getDishPhotoCacheKey(meal);
-        if (queuedKeys.has(key)) continue;
-        const cached =
-          dishImagesByKeyRef.current[key] ||
-          (meal.dishImageUrl && !meal.dishImageUrl.startsWith('data:image/svg+xml;utf8,')
-            ? meal.dishImageUrl
-            : null);
-        if (!cached) {
-          queuedKeys.add(key);
-          queue.push(meal);
-        }
-      }
-    }
-    if (queue.length === 0) return;
-
-    let cancelled = false;
-    let cursor = 0;
-
-    const worker = async () => {
-      while (!cancelled) {
-        const idx = cursor++;
-        if (idx >= queue.length) break;
-        const meal = queue[idx];
-        const key = getDishPhotoCacheKey(meal);
-        if (dishImagesByKeyRef.current[key]) continue;
-
-        setGeneratingDishKeys((prev) => ({ ...prev, [key]: true }));
-        try {
-          const res = await fetch('/api/meal-tracker-pro/generate-dish-image', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-jsc-user-key': quotaUserKey,
-              'x-jsc-user-tier': effectiveQuotaTier,
-            },
-            body: JSON.stringify({
-              title: meal.title,
-              slot: meal.slot,
-              cuisineStyle: meal.cuisineStyle,
-              primaryProtein: meal.primaryProtein,
-              ingredients: meal.ingredients,
-              cookingMethodSteps: meal.cookingMethodSteps,
-              forceRefresh: false,
-              quotaUserKey,
-              userTier: effectiveQuotaTier,
-            }),
-          });
-          const data = (await res.json()) as {
-            imageUrl?: string | null;
-            error?: string;
-            errorCode?: string;
-          };
-          if (cancelled) break;
-          if (data?.imageUrl) {
-            setDishImagesByKey((prev) => {
-              const next = {
-                ...prev,
-                [key]: data.imageUrl as string,
-              };
-              dishImagesByKeyRef.current = next;
-              persistCachedDishImages(next);
-              return next;
-            });
-          } else if (
-            data?.errorCode === 'BILLING_DEPLETED' ||
-            data?.errorCode === 'KEY_MISSING' ||
-            data?.errorCode === 'KEY_PERMISSION'
-          ) {
-            setAutoPhotoPausedReason(
-              data.error || 'AI dish photo generation paused due to API key quota or billing.'
-            );
-            cancelled = true;
-            break;
-          } else if (data?.errorCode === 'QUOTA_EXCEEDED') {
-            await new Promise((resolve) => setTimeout(resolve, 2500));
-          }
-        } catch {
-          // Skip transient network error and continue remaining meals
-        } finally {
-          setGeneratingDishKeys((prev) => {
-            if (!prev[key]) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          });
-        }
-      }
-    };
-
-    const concurrency = Math.min(3, queue.length);
-    void Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    generatedPlan,
-    activeWorkspaceTab,
-    plannerWeekView,
-    autoPhotoPausedReason,
-    autoPhotoTriggerCounter,
-    scrolledDayNumbers,
-    forceGenerateAllVisible,
-  ]);
 
   const shoppingWeekItems = useMemo(() => {
     if (!generatedPlan) return [];
@@ -4677,28 +4473,41 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
 
             {/* Weekly Food Budget Question */}
             <div className="p-5 rounded-2xl bg-amber-50/70 border border-amber-300 space-y-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  What is your weekly food budget ({activeCurrencySymbol} {activeCurrencyCode}) for
-                  the next 14 days?
-                </h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Calibrated for <strong>{activeLocationDisplayLabel}</strong>. Choose a suggested
-                  tier below or enter your exact weekly grocery budget.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    What is your weekly food budget ({activeCurrencySymbol} {activeCurrencyCode}) for
+                    the next 14 days?
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Calibrated for <strong>{activeLocationDisplayLabel}</strong>. Selecting a tier or
+                    entering your own weekly budget automatically updates your{' '}
+                    {dietaryType === 'meat_eater' ? 'Meat Cut Quality, ' : ''}
+                    14-day Shopping List &amp; Cheapest Local Supermarkets live.
+                  </p>
+                </div>
+                {(isGeneratingPlan || isSearchingStores) && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-semibold shrink-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>Updating budget, shopping list &amp; cheapest stores...</span>
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {stage1Interpretation.suggestedBudgetTiers.map((tier) => {
+                  const linkedMeatTier =
+                    tier.recommendedMeatQualityTier || mapBudgetTierIdToMeatQuality(tier.id);
+                  const linkedMeatSpec = MEAT_QUALITY_TIERS.find((m) => m.id === linkedMeatTier);
                   const isSelected = Number(weeklyBudgetInput) === tier.weeklyGbp;
                   return (
                     <button
                       key={tier.id}
                       type="button"
-                      onClick={() => setWeeklyBudgetInput(String(tier.weeklyGbp))}
+                      onClick={() => void handleSelectSuggestedBudgetTier(tier)}
                       className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
                         isSelected
-                          ? 'bg-slate-950 text-white border-slate-950'
+                          ? 'bg-slate-950 text-white border-slate-950 shadow-sm'
                           : 'bg-white text-slate-900 border-slate-300 hover:border-slate-500'
                       }`}
                     >
@@ -4711,11 +4520,23 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         </span>
                       </div>
                       <div
-                        className={`text-[11px] font-mono mt-0.5 ${
+                        className={`text-[11px] font-mono mt-0.5 flex flex-wrap items-center justify-between gap-1 ${
                           isSelected ? 'text-slate-300' : 'text-slate-500'
                         }`}
                       >
-                        14-Day Total: {formatPlanMoney(tier.fourteenDayGbp, activeCurrencySymbol, 0)}
+                        <span>
+                          14-Day Total:{' '}
+                          {formatPlanMoney(tier.fourteenDayGbp, activeCurrencySymbol, 0)}
+                        </span>
+                        {dietaryType === 'meat_eater' && linkedMeatSpec && (
+                          <span
+                            className={`font-sans font-bold ${
+                              isSelected ? 'text-amber-300' : 'text-emerald-700'
+                            }`}
+                          >
+                            {linkedMeatSpec.shortLabel}
+                          </span>
+                        )}
                       </div>
                       <p
                         className={`text-xs mt-1.5 leading-snug ${
@@ -4745,22 +4566,37 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         max={Math.round(600 * activeFxPerGbp)}
                         step={1}
                         value={weeklyBudgetInput}
-                        onChange={(e) => setWeeklyBudgetInput(e.target.value)}
+                        onChange={(e) => handleWeeklyBudgetInputChange(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleStage2GenerateBudgetedPlan();
+                          }
+                        }}
                         className="pl-9 pr-3 py-2.5 w-40 rounded-xl border border-slate-400 bg-white font-mono tabular-nums text-base font-extrabold text-slate-900"
                       />
                     </div>
                   </label>
-                  <div className="pb-2 text-xs text-slate-700 font-mono tabular-nums">
-                    = <strong>{formatPlanMoney(parsedBudgetWeeklyNum * 2, activeCurrencySymbol)}</strong>{' '}
-                    total budget over <strong>14 days</strong> ({householdAdults}{' '}
-                    {householdAdults === 1 ? 'person' : 'people'})
+                  <div className="pb-2 text-xs text-slate-700 font-mono tabular-nums space-y-0.5">
+                    <div>
+                      = <strong>{formatPlanMoney(parsedBudgetWeeklyNum * 2, activeCurrencySymbol)}</strong>{' '}
+                      total budget over <strong>14 days</strong> ({householdAdults}{' '}
+                      {householdAdults === 1 ? 'person' : 'people'})
+                    </div>
+                    {dietaryType === 'meat_eater' && (
+                      <div className="font-sans text-[11px] text-emerald-800 font-semibold">
+                        Active Meat Cut Quality:{' '}
+                        {MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier)?.shortLabel ||
+                          'Everyday Value'}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 <button
                   type="button"
                   onClick={handleStage2GenerateBudgetedPlan}
-                  disabled={isGeneratingPlan || isPlannerFairUsageBlocked}
+                  disabled={isGeneratingPlan || (!generatedPlan && isPlannerFairUsageBlocked)}
                   className="px-6 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer shadow-xs transition-colors"
                 >
                   {isGeneratingPlan ? (
@@ -5078,37 +4914,9 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     </strong>{' '}
                     target &amp; preferences — strictly never repeating the same meal within the next
                     7 days while cross-using shared packs for minimal wastage. Click any meal for its{' '}
-                    <strong>Full Recipe, AI Dish Photo, Edit</strong> or <strong>AI Swap</strong>.
+                    <strong>Full Recipe, Edit</strong> or <strong>AI Swap</strong>.
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-mono tabular-nums text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5">
-                      {visibleMealsPhotoStats.generatingCount > 0 ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      ) : (
-                        <Camera className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span>
-                        AI Photos: {visibleMealsPhotoStats.readyCount}/{visibleMealsPhotoStats.totalUnique}
-                      </span>
-                    </span>
-                    {visibleMealsPhotoStats.pendingMeals.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAutoPhotoPausedReason(null);
-                          setForceGenerateAllVisible(true);
-                          setAutoPhotoTriggerCounter((c) => c + 1);
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {autoPhotoPausedReason
-                            ? 'Retry AI Dish Photos'
-                            : `Generate All Photos (${visibleMealsPhotoStats.pendingMeals.length})`}
-                        </span>
-                      </button>
-                    )}
                     <div className="flex items-center gap-1.5">
                       {(
                         [
@@ -5122,8 +4930,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                           type="button"
                           onClick={() => {
                             setPlannerWeekView(v.id);
-                            setScrolledDayNumbers([]);
-                            setForceGenerateAllVisible(false);
                           }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                             plannerWeekView === v.id
@@ -5137,22 +4943,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     </div>
                   </div>
                 </div>
-
-                {autoPhotoPausedReason && (
-                  <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
-                    <span>{autoPhotoPausedReason}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAutoPhotoPausedReason(null);
-                        setAutoPhotoTriggerCounter((c) => c + 1);
-                      }}
-                      className="text-xs font-bold text-amber-900 underline cursor-pointer shrink-0"
-                    >
-                      Try Again
-                    </button>
-                  </div>
-                )}
               </div>
 
               <div className="space-y-4">
@@ -5161,13 +4951,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     <article
                       key={day.dayNumber}
                       data-day-number={day.dayNumber}
-                      ref={(el) => {
-                        if (el) {
-                          dayCardElementsRef.current.set(day.dayNumber, el);
-                        } else {
-                          dayCardElementsRef.current.delete(day.dayNumber);
-                        }
-                      }}
                       className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs"
                     >
                       <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -5196,15 +4979,13 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                           const meal = day.meals[slot];
                           const saved = isRecipeSaved(meal);
                           const exactGeminiPhotoUrl = getDishPhotoForRecipe(meal);
-                          const mealPhotoKey = getDishPhotoCacheKey(meal);
-                          const isCardGenerating = Boolean(generatingDishKeys[mealPhotoKey]);
                           return (
                             <div
                               key={slot}
                               className="rounded-xl border border-slate-200 overflow-hidden flex flex-col justify-between gap-2.5 hover:border-slate-400 transition-colors bg-white"
                             >
                               <div>
-                                {exactGeminiPhotoUrl ? (
+                                {exactGeminiPhotoUrl && (
                                   <button
                                     type="button"
                                     onClick={() => openRecipeModal(day.dayNumber, slot, false)}
@@ -5219,30 +5000,6 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                                       onError={() => handleBrokenDishImage(meal, exactGeminiPhotoUrl)}
                                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                                     />
-                                  </button>
-                                ) : isCardGenerating ? (
-                                  <div className="w-full aspect-video bg-slate-950 text-amber-300 flex flex-col items-center justify-center gap-1.5 px-3 text-center">
-                                    <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-                                    <span className="text-[11px] font-semibold text-slate-200">
-                                      Generating AI Dish Photo...
-                                    </span>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setAutoPhotoPausedReason(null);
-                                      void generateDishPhotoForRecipe(meal, false);
-                                    }}
-                                    className="w-full aspect-video bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 text-slate-200 hover:text-amber-300 flex flex-col items-center justify-center gap-1.5 px-3 text-center cursor-pointer transition-colors"
-                                    aria-label={`Generate AI dish photo for ${meal.title}`}
-                                  >
-                                    <Camera className="w-4 h-4 text-amber-300 shrink-0" />
-                                    <span className="text-[11px] font-semibold">
-                                      {autoPhotoPausedReason
-                                        ? 'Tap to Generate Dish Photo'
-                                        : 'Preparing AI Dish Photo...'}
-                                    </span>
                                   </button>
                                 )}
 
@@ -5810,15 +5567,23 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   {/* Split-Shop Highlight Banner */}
                   <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-1">
-                      <div className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-                        Best Local Basket Strategy · {storeComparison.locationLabel}
+                      <div className="text-xs font-bold uppercase tracking-wider text-emerald-900 flex flex-wrap items-center gap-2">
+                        <span>
+                          Best Local Basket Strategy · {storeComparison.locationLabel}
+                        </span>
                         {dietaryType === 'meat_eater' && (
-                          <span className="ml-2 font-mono text-[11px] text-emerald-800">
+                          <span className="font-mono text-[11px] text-emerald-800">
                             ·{' '}
                             {MEAT_QUALITY_TIERS.find(
                               (t) =>
                                 t.id === (storeComparison.meatQualityTier || meatQualityTier)
                             )?.shortLabel || 'Everyday Value'}
+                          </span>
+                        )}
+                        {(isSearchingStores || isGeneratingPlan) && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 normal-case">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>Recalculating...</span>
                           </span>
                         )}
                       </div>
@@ -6339,73 +6104,36 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 space-y-5">
-              {/* Exact AI Plated Dish Photograph Matching Actual Ingredients & Method */}
-              <div className="relative aspect-video w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-950">
-                {activeModalDishPhotoUrl ? (
-                  <>
-                    <img
-                      src={activeModalDishPhotoUrl}
-                      alt={activeModalRecipe.title}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        handleBrokenDishImage(activeModalRecipe, activeModalDishPhotoUrl)
-                      }
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-4 py-3 flex items-center justify-between gap-2">
-                      <span className="text-xs text-slate-100 font-medium truncate">
-                        {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void generateDishPhotoForRecipe(activeModalRecipe, true)}
-                        disabled={isGeneratingDishImage || isSwapFairUsageBlocked}
-                        className="px-2.5 py-1 rounded-md bg-slate-950/85 hover:bg-slate-900 disabled:opacity-60 border border-slate-700 text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <RefreshCw
-                          className={`w-3 h-3 shrink-0 ${isGeneratingDishImage ? 'animate-spin' : ''}`}
-                        />
-                        <span>
-                          {isGeneratingDishImage ? 'Generating...' : 'Regenerate Exact Photo'}
-                        </span>
-                      </button>
+              {activeModalDishPhotoUrl ? (
+                <div className="relative aspect-video w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-950">
+                  <img
+                    src={activeModalDishPhotoUrl}
+                    alt={activeModalRecipe.title}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      handleBrokenDishImage(activeModalRecipe, activeModalDishPhotoUrl)
+                    }
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-4 py-3 flex items-center justify-between gap-2">
+                    <span className="text-xs text-slate-100 font-medium truncate">
+                      {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 px-4 py-3.5 text-white flex items-center gap-3">
+                  <ChefHat className="w-6 h-6 text-amber-300 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-white truncate">
+                      {activeModalRecipe.title}
                     </div>
-                  </>
-                ) : isGeneratingDishImage ? (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-2.5 bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950 text-white">
-                    <Loader2 className="w-7 h-7 animate-spin text-amber-400" />
-                    <div className="text-sm font-bold text-white max-w-md">
-                      Generating Exact Dish Photo for &ldquo;{activeModalRecipe.title}&rdquo;...
-                    </div>
-                    <p className="text-xs text-slate-300 max-w-lg line-clamp-2">
-                      Rendering{' '}
-                      {activeModalRecipe.ingredients
-                        .slice(0, 5)
-                        .map((i) => i.name)
-                        .join(', ')}
+                    <p className="text-xs text-slate-300 truncate">
+                      {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
                     </p>
                   </div>
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 text-white">
-                    <ChefHat className="w-8 h-8 text-amber-300" />
-                    <div className="space-y-1 max-w-md">
-                      <div className="text-sm font-bold text-white">{activeModalRecipe.title}</div>
-                      <p className="text-xs text-slate-300">
-                        {dishImageError ||
-                          `${activeModalRecipe.cuisineStyle} · ${activeModalRecipe.primaryProtein}`}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void generateDishPhotoForRecipe(activeModalRecipe, true)}
-                      className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5 shrink-0" />
-                      <span>Retry Exact Dish Photo</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {/* Macro + Cost Strip */}
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">

@@ -348,7 +348,6 @@ async function generateJsonWithFallback(
   const candidates = [
     { model: 'gemini-4-hydrogen', timeoutMs: 14000 },
     { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
-    { model: 'gemini-2.5-flash', timeoutMs: 15000 },
   ];
 
   let lastError: unknown = null;
