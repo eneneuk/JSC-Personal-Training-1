@@ -62,6 +62,7 @@ import {
 } from '../types';
 import {
   ADMIN_EMAIL,
+  DEVELOPER_ADMIN_EMAIL,
   adminDeleteUserAccount,
   DEFAULT_FREE_USER_UID,
   EMAIL_AUTH_STATE_EVENT,
@@ -1069,13 +1070,15 @@ export const AdminUserAccessManager: React.FC<AdminUserAccessManagerProps> = ({
     ): UnifiedUserAccessRow => {
       const cleanEmail = email.trim().toLowerCase();
       const resolvedTier: UserAccessTier =
-        cleanEmail === ADMIN_EMAIL.toLowerCase() || tier === 'admin'
-          ? 'admin'
-          : tier === 'paying_user' || payingSubscriberEmailsSet.has(cleanEmail)
-              ? 'paying_user'
-              : tier === 'paid' || paidEmailsSet.has(cleanEmail)
-                ? 'paid'
-                : 'free';
+        cleanEmail === DEVELOPER_ADMIN_EMAIL.toLowerCase() || tier === 'developer'
+          ? 'developer'
+          : cleanEmail === ADMIN_EMAIL.toLowerCase() || tier === 'admin'
+            ? 'admin'
+            : tier === 'paying_user' || payingSubscriberEmailsSet.has(cleanEmail)
+                ? 'paying_user'
+                : tier === 'paid' || paidEmailsSet.has(cleanEmail)
+                  ? 'paid'
+                  : 'free';
 
       const ft2Eval = evaluateUserFitnessTracker2Access({
         uid,
@@ -1085,7 +1088,10 @@ export const AdminUserAccessManager: React.FC<AdminUserAccessManagerProps> = ({
 
       let ft2StatusLabel = 'Locked (Free User)';
       if (ft2Eval.reason === 'trainer_admin') {
-        ft2StatusLabel = 'Unlimited Access (Admin)';
+        ft2StatusLabel =
+          resolvedTier === 'developer'
+            ? 'Unlimited Access (Developer Admin)'
+            : 'Unlimited Access (Admin)';
       } else if (ft2Eval.reason === 'paid_client') {
         ft2StatusLabel = 'Free Unlimited (Paying Client PT)';
       } else if (ft2Eval.reason === 'paying_subscriber') {

@@ -87,6 +87,8 @@ interface LegalPolicyPageViewProps {
   onBackToHome: () => void;
 }
 
+const LAST_UPDATED_LABEL = 'December 2026';
+
 export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
   activeLegalPage,
   onSelectLegalPage,
@@ -94,231 +96,351 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
 }) => {
   return (
     <section className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-8">
-      {/* Top Bar: Back Button & Policy Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
-        <button
-          type="button"
-          onClick={onBackToHome}
+      {/* Top Bar: Back Link & Policy Switcher */}
+      <nav
+        aria-label="Legal documents navigation"
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200"
+      >
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            onBackToHome();
+          }}
           className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-700 hover:text-slate-950 cursor-pointer self-start"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back to Homepage</span>
-        </button>
+        </a>
 
         <div className="flex flex-wrap items-center gap-2">
-          {activeLegalPage !== 'terms-and-conditions' && (
-            <button
-              type="button"
-              onClick={() => onSelectLegalPage('terms-and-conditions')}
-              className="px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Terms &amp; Conditions</span>
-            </button>
-          )}
-          {activeLegalPage !== 'data-protection' && (
-            <button
-              type="button"
-              onClick={() => onSelectLegalPage('data-protection')}
-              className="px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Data Protection</span>
-            </button>
-          )}
-          {activeLegalPage !== 'cookies-policy' && (
-            <button
-              type="button"
-              onClick={() => onSelectLegalPage('cookies-policy')}
-              className="px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 bg-slate-100 text-slate-700 hover:bg-slate-200"
-            >
-              <Cookie className="w-3.5 h-3.5" />
-              <span>Cookies Policy</span>
-            </button>
-          )}
+          <a
+            href="/terms-and-conditions"
+            onClick={(e) => {
+              e.preventDefault();
+              onSelectLegalPage('terms-and-conditions');
+            }}
+            aria-current={activeLegalPage === 'terms-and-conditions' ? 'page' : undefined}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              activeLegalPage === 'terms-and-conditions'
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Terms &amp; Conditions</span>
+          </a>
+          <a
+            href="/data-protection"
+            onClick={(e) => {
+              e.preventDefault();
+              onSelectLegalPage('data-protection');
+            }}
+            aria-current={activeLegalPage === 'data-protection' ? 'page' : undefined}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              activeLegalPage === 'data-protection'
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Data Protection Policy</span>
+          </a>
+          <a
+            href="/cookies-policy"
+            onClick={(e) => {
+              e.preventDefault();
+              onSelectLegalPage('cookies-policy');
+            }}
+            aria-current={activeLegalPage === 'cookies-policy' ? 'page' : undefined}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              activeLegalPage === 'cookies-policy'
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Cookie className="w-3.5 h-3.5" />
+            <span>Cookies Policy</span>
+          </a>
         </div>
-      </div>
+      </nav>
 
-      {/* Policy Document Container */}
+      {/* 1. Terms and Conditions */}
       {activeLegalPage === 'terms-and-conditions' && (
         <article className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-6 shadow-xs">
-          <div className="space-y-2 border-b border-slate-100 pb-5">
+          <header className="space-y-2 border-b border-slate-100 pb-5">
             <p className="text-xs font-mono uppercase tracking-wider text-rose-700 font-semibold">
-              JSC PT &amp; Performance
+              JSC PT &amp; Performance · jscpersonaltraining.co.uk
             </p>
             <h1 className="font-display text-2xl sm:text-4xl font-bold text-slate-900 uppercase tracking-tight">
               Terms &amp; Conditions
             </h1>
             <p className="text-xs text-slate-500">
-              Last Updated: {new Date().getFullYear()} · Studio Address: 10 Park Road, Raunds,
-              Northamptonshire NN9 6JL · Tel: 07425 252 351
+              Last Updated: {LAST_UPDATED_LABEL} · Address: 10 Park Road, Raunds, Northamptonshire
+              NN9 6JL · Contact: jsc.pt.performance@gmail.com · Tel: 07425 252 351
             </p>
-          </div>
+          </header>
 
           <div className="space-y-5 text-sm text-slate-700 leading-relaxed">
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                1. Introduction &amp; Agreement to Terms
+                1. Introduction &amp; Acceptance of Terms
               </h2>
               <p>
-                These Terms &amp; Conditions govern your use of the JSC PT &amp; Performance
-                website, digital fitness and nutrition tracking platform, and in-person coaching
-                services located at 10 Park Road, Raunds NN9 6JL. By registering a client account,
-                booking a consultation or training session, or subscribing to the AI Meal Planner,
-                you agree to be bound by these Terms &amp; Conditions.
+                These Terms &amp; Conditions govern your access to and use of{' '}
+                <strong>jscpersonaltraining.co.uk</strong> (&ldquo;the Website&rdquo;), our online
+                booking, fitness tracking, and AI nutrition tools, and any in-person or online
+                coaching services operated by <strong>JSC PT &amp; Performance</strong> (&ldquo;we&rdquo;,
+                &ldquo;us&rdquo;, &ldquo;our&rdquo;). By browsing the Website, creating an account,
+                or booking a session, you agree to comply with these Terms &amp; Conditions.
               </p>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                2. Consultations, Group Sessions &amp; Booking Policy
+                2. Eligibility, Accounts &amp; Acceptable Use
               </h2>
               <p>
-                All new clients are required to complete a goals discovery questionnaire and/or
-                attend a complimentary 30 minute consultation prior to booking paid training
-                sessions. Group coaching sessions are strictly capped at a maximum of 6 participants
-                per class to ensure safe supervision and individual coaching feedback.
+                You must be at least 18 years old (or have written parent/guardian consent for
+                coaching services) to create a user account or book training. You are responsible
+                for providing accurate registration details, keeping your login credentials
+                confidential, and ensuring that you do not misuse, scrape, disrupt, or attempt
+                unauthorised access to our Website or APIs.
               </p>
-              <p>
-                Session bookings must be made in advance via the Interactive Booking Diary by
-                registered members. Please provide at least 24 hours&apos; notice if you need to
-                reschedule or cancel a booked training slot. Cancellations made with less than 24
-                hours&apos; notice may result in the session credit or deposit being forfeited.
-              </p>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                3. AI Meal Planner &amp; Free 1-Week Trial Subscription
+                3. Consultations, Bookings &amp; Cancellation Policy
               </h2>
               <p>
-                New clients may request access for a Free 1-Week Trial (7 days) to explore the AI
-                Meal Planner, daily food intake tracker, and GPS Run &amp; Cycle Trackers. After
-                your 7-day trial window, you can upgrade to unlimited access at £12.99 per month or
-                receive unlimited access included with active Personal Training coaching. You may
-                cancel a subscription at any time by contacting Jake Collett or via your account
-                profile.
+                All personal training sessions, small-group classes, and consultations must be
+                booked in advance through the Website or directly with your coach. New clients
+                are required to complete a pre-exercise readiness screening (PAR-Q) and goal
+                discovery review before commencing training.
               </p>
-            </div>
+              <p>
+                If you need to cancel or reschedule a booked session, please give at least{' '}
+                <strong>24 hours&apos; notice</strong>. Cancellations or missed appointments with
+                less than 24 hours&apos; notice may forfeit that session credit or fee unless
+                agreed otherwise for exceptional circumstances.
+              </p>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                4. Health, Medical Readiness &amp; Studio Conduct
+                4. Subscriptions, Trials &amp; Payments
               </h2>
               <p>
-                You confirm that you are physically fit to participate in resistance, cardiovascular,
-                and mobility training, and that you will disclose any relevant medical conditions,
-                injuries, or medications prior to commencing training. Nutritional macro and calorie
-                targets provided in the AI Meal Scanner are for general educational and fitness
-                guidance and do not constitute clinical medical advice.
+                Pricing for coaching packages, group sessions, and digital access plans (such as
+                the 7-Day Free Trial and £12.99/month member plan where applicable) is displayed on
+                the Website in Pounds Sterling (GBP). We reserve the right to update service pricing
+                with reasonable advance notice to active subscribers. Subscriptions may be cancelled
+                prior to renewal by contacting us at{' '}
+                <a
+                  href="mailto:jsc.pt.performance@gmail.com"
+                  className="text-rose-700 underline hover:text-rose-800"
+                >
+                  jsc.pt.performance@gmail.com
+                </a>
+                .
               </p>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                5. Limitation of Liability &amp; Governing Law
+                5. Health, Exercise Risk &amp; AI Nutrition Disclaimer
               </h2>
               <p>
-                JSC PT &amp; Performance maintains full professional indemnity and public liability
-                insurance as a qualified Level 2 Gym Instructor and Level 3 Personal Trainer. Nothing
-                in these terms excludes liability for death or personal injury caused by negligence.
-                These Terms &amp; Conditions are governed by the laws of England and Wales.
+                Physical exercise carries inherent risks. By participating in training sessions or
+                following exercise programmes, you confirm that you are medically fit to exercise
+                and will immediately inform your coach of any injury, dizziness, chest pain, or
+                change in medical status.
               </p>
-            </div>
+              <p>
+                Any calorie, macro, ingredient, or meal plan figures generated by the AI Meal
+                Scanner or AI Meal Planner are automated estimates provided solely for general
+                fitness and educational purposes. They are not medical or clinical dietetic advice,
+                and you remain responsible for verifying food labels, ingredients, and allergens.
+              </p>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
+                6. Intellectual Property &amp; Limitation of Liability
+              </h2>
+              <p>
+                All Website branding, content, training templates, software, and graphics belong to
+                JSC PT &amp; Performance or its licensors and may not be copied or redistributed for
+                commercial purposes without written permission. Nothing in these Terms limits
+                liability for death or personal injury caused by negligence, fraud, or any liability
+                that cannot be excluded under English law.
+              </p>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
+                7. Changes &amp; Governing Law
+              </h2>
+              <p>
+                We may revise these Terms &amp; Conditions from time to time by publishing an updated
+                version on this page. These Terms &amp; Conditions are governed by and construed in
+                accordance with the laws of England and Wales, and any disputes shall be subject to
+                the exclusive jurisdiction of the courts of England and Wales.
+              </p>
+            </section>
           </div>
         </article>
       )}
 
+      {/* 2. Data Protection Policy */}
       {activeLegalPage === 'data-protection' && (
         <article className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-6 shadow-xs">
-          <div className="space-y-2 border-b border-slate-100 pb-5">
+          <header className="space-y-2 border-b border-slate-100 pb-5">
             <p className="text-xs font-mono uppercase tracking-wider text-rose-700 font-semibold">
-              UK GDPR &amp; Data Protection Act 2018 Compliance
+              UK GDPR &amp; Data Protection Act 2018
             </p>
             <h1 className="font-display text-2xl sm:text-4xl font-bold text-slate-900 uppercase tracking-tight">
-              Data Protection &amp; Privacy Policy
+              Data Protection Policy
             </h1>
             <p className="text-xs text-slate-500">
-              Last Updated: {new Date().getFullYear()} · Data Controller: JSC PT &amp; Performance,
-              10 Park Road, Raunds NN9 6JL
+              Last Updated: {LAST_UPDATED_LABEL} · Data Controller: JSC PT &amp; Performance, 10
+              Park Road, Raunds NN9 6JL · Contact: jsc.pt.performance@gmail.com
             </p>
-          </div>
+          </header>
 
           <div className="space-y-5 text-sm text-slate-700 leading-relaxed">
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                1. Data Controller &amp; Overview
+                1. Purpose &amp; Data Controller
               </h2>
               <p>
-                JSC PT &amp; Performance (&ldquo;we&rdquo;, &ldquo;our&rdquo;, &ldquo;us&rdquo;) is
-                committed to protecting your personal information in accordance with the UK General
-                Data Protection Regulation (UK GDPR) and the Data Protection Act 2018. This policy
-                explains what data we collect, how we use and safeguard it, and your statutory
-                rights.
+                <strong>JSC PT &amp; Performance</strong> respects your privacy and is committed to
+                safeguarding personal data in accordance with the UK General Data Protection
+                Regulation (UK GDPR) and the Data Protection Act 2018. This policy explains what
+                personal information we collect when you use{' '}
+                <strong>jscpersonaltraining.co.uk</strong>, why we process it, how long we keep it,
+                and your statutory rights.
               </p>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                2. Personal Data We Collect
+                2. Personal Information We Collect
               </h2>
               <ul className="list-disc pl-5 space-y-1.5">
                 <li>
-                  <strong>Identity &amp; Contact Data:</strong> Your name, email address, and phone
-                  number submitted when registering an account, booking a consultation, or
-                  completing the &ldquo;What Are Your Goals&rdquo; questionnaire.
+                  <strong>Account &amp; Contact Information:</strong> Name, email address, telephone
+                  number, and account authentication details submitted during sign-up, booking, or
+                  enquiries.
                 </li>
                 <li>
-                  <strong>Training, Nutrition &amp; Goal Data:</strong> Workout logs, exercise
-                  weights/reps, bodyweight and waist measurements, daily food intake logs, meal
-                  photos, and calorie/macro targets.
+                  <strong>Health, Goals &amp; Fitness Data:</strong> Pre-exercise screening (PAR-Q)
+                  disclosures, body measurements, workout logs, GPS activity tracks, and fitness
+                  goals shared to tailor your coaching safely.
                 </li>
                 <li>
-                  <strong>Subscription &amp; Mandate Verification Data:</strong> Masked bank account
-                  verification records used strictly to administer the 14-day AI Meal Planner trial
-                  and prevent duplicate trial claims.
+                  <strong>Nutrition &amp; Meal Photo Data:</strong> Meal photographs, food logs,
+                  and dietary preferences submitted to the AI Meal Scanner or AI Meal Planner.
+                </li>
+                <li>
+                  <strong>Technical &amp; Usage Information:</strong> Browser type, IP address, and
+                  essential security/rate-limiting logs required to protect the Website and maintain
+                  service stability.
                 </li>
               </ul>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                3. How We Use &amp; Share Your Data
+                3. Lawful Bases &amp; How We Use Your Data
+              </h2>
+              <p>We process your personal data strictly where permitted by UK data protection law:</p>
+              <ul className="list-disc pl-5 space-y-1.5">
+                <li>
+                  <strong>Contractual Necessity:</strong> To register your account, manage session
+                  bookings, send transactional confirmation or password-reset emails, and provide
+                  requested coaching or digital tools.
+                </li>
+                <li>
+                  <strong>Explicit Consent (Health Data):</strong> To review PAR-Q health disclosures,
+                  injuries, and optional meal/community sharing preferences.
+                </li>
+                <li>
+                  <strong>Legitimate Interests:</strong> To prevent abuse, maintain service
+                  security, handle client enquiries, and improve Website reliability.
+                </li>
+              </ul>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
+                4. Data Sharing, Storage &amp; Security
               </h2>
               <p>
-                Your information is used solely to deliver personalised coaching, manage studio
-                session bookings, calculate macro and calorie guidance, and alert Jake
-                Collett to new client enquiries. Your personal meal logs remain private by default
-                unless you explicitly click &ldquo;Share Meals&rdquo; to share a meal with the
-                member network. We never sell or rent your personal data to third parties.
+                We do not sell, rent, or trade your personal data to third-party marketers. Data is
+                shared only with trusted infrastructure providers necessary to run the Website
+                (such as cloud hosting, authentication, email delivery, and AI processing services
+                for requested meal/map features) under strict confidentiality and security controls.
+                All Website traffic is protected via HTTPS/TLS encryption, and account access is
+                restricted by hashed credentials and role-based permissions.
               </p>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                4. Google Cloud Data Security, Retention &amp; Your Rights
+                5. Data Retention
               </h2>
               <p>
-                In light of global cybersecurity threats, all user account credentials, bookings,
-                fitness logs, and nutrition records are stored and protected on{' '}
-                <strong>Google Cloud</strong> — one of the world&apos;s most secure enterprise cloud
-                data platforms. All data is encrypted in transit (HTTPS/TLS) and encrypted at rest,
-                safeguarded by strict per-user access controls, verified email authentication, and
-                Google Cloud&apos;s continuous global network and threat defence.
+                We retain your account and coaching records only for as long as your account remains
+                active or as necessary to deliver our services and satisfy legal, tax, and insurance
+                record-keeping obligations. You may request deletion of your account and personal
+                records at any time.
               </p>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
+                6. Your Data Protection Rights
+              </h2>
+              <p>Under the UK GDPR, you have the right to:</p>
+              <ul className="list-disc pl-5 space-y-1">
+                <li>Request access to a copy of the personal data we hold about you.</li>
+                <li>Request correction of inaccurate or incomplete information.</li>
+                <li>Request erasure of your data or restriction of processing in certain cases.</li>
+                <li>Withdraw consent at any time where processing is based on consent.</li>
+                <li>
+                  Lodge a complaint with the UK Information Commissioner&apos;s Office (ICO) at{' '}
+                  <a
+                    href="https://ico.org.uk"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-rose-700 underline hover:text-rose-800"
+                  >
+                    ico.org.uk
+                  </a>
+                  .
+                </li>
+              </ul>
               <p>
-                Under the UK GDPR, you have the right to request access to, rectification of, or
-                erasure of your personal data at any time by contacting us at 10 Park Road, Raunds
-                NN9 6JL or calling 07425 252 351.
+                To exercise any right, email{' '}
+                <a
+                  href="mailto:jsc.pt.performance@gmail.com"
+                  className="text-rose-700 underline hover:text-rose-800"
+                >
+                  jsc.pt.performance@gmail.com
+                </a>{' '}
+                or write to JSC PT &amp; Performance, 10 Park Road, Raunds, Northamptonshire NN9 6JL.
               </p>
-            </div>
+            </section>
           </div>
         </article>
       )}
 
+      {/* 3. Cookies Policy */}
       {activeLegalPage === 'cookies-policy' && (
         <article className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-6 shadow-xs">
-          <div className="space-y-2 border-b border-slate-100 pb-5">
+          <header className="space-y-2 border-b border-slate-100 pb-5">
             <p className="text-xs font-mono uppercase tracking-wider text-rose-700 font-semibold">
               Privacy &amp; Electronic Communications Regulations (PECR)
             </p>
@@ -326,63 +448,81 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
               Cookies Policy
             </h1>
             <p className="text-xs text-slate-500">
-              Last Updated: {new Date().getFullYear()} · JSC PT &amp; Performance Studio, 10 Park
-              Road, Raunds NN9 6JL
+              Last Updated: {LAST_UPDATED_LABEL} · JSC PT &amp; Performance ·
+              jscpersonaltraining.co.uk
             </p>
-          </div>
+          </header>
 
           <div className="space-y-5 text-sm text-slate-700 leading-relaxed">
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
                 1. What Are Cookies &amp; Local Storage?
               </h2>
               <p>
-                Cookies and browser local storage are small text files stored on your device when you
-                visit our website. They help us remember your login session, recognise whether you
-                are a registered studio member, cache your workout and meal logs for offline studio
-                use, and remember your cookie consent preferences.
+                Cookies are small text files placed on your computer, tablet, or smartphone by
+                websites you visit. Alongside standard browser storage (<code>localStorage</code> and{' '}
+                <code>sessionStorage</code>), they enable core website features such as keeping you
+                signed in, remembering your preferences, and preserving in-progress workout or meal
+                logs if your connection drops.
               </p>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                2. Types of Cookies We Use
+                2. Categories of Cookies &amp; Browser Storage We Use
               </h2>
               <ul className="list-disc pl-5 space-y-1.5">
                 <li>
-                  <strong>Essential Authentication &amp; Member Recognition Cookies:</strong> Used to
-                  keep you signed in securely and recognise registered clients so introductory
-                  visitor prompts are automatically hidden.
+                  <strong>Strictly Necessary Authentication &amp; Security Storage:</strong> Essential
+                  to verify signed-in sessions, maintain account state, and protect forms and APIs
+                  against misuse. These cannot be disabled if you want to stay logged in.
                 </li>
                 <li>
-                  <strong>14-Day Visitor Cookie Consent Preference:</strong> For new and
-                  unregistered visitors, your cookie consent choice is stored for 14 days, after
-                  which we will re-confirm your preference until you register an account and accept
-                  our Terms &amp; Conditions.
+                  <strong>Preference &amp; Consent Storage:</strong> Records whether you have
+                  accepted our cookie notice (for up to 14 days for visitors, or persistently once
+                  registered) so you are not repeatedly prompted on every page load.
                 </li>
                 <li>
-                  <strong>Registered Terms &amp; Conditions Cookie:</strong> Once you register an
-                  account and accept our Terms &amp; Conditions, we store a permanent preference
-                  token so you are no longer prompted by the 14-day cookie banner.
+                  <strong>Functional Fitness &amp; Nutrition Persistence:</strong> Temporarily stores
+                  your active diary filters, cached workout templates, and recent meal logs locally
+                  for faster performance inside the gym.
                 </li>
                 <li>
-                  <strong>Offline Studio Persistence Storage:</strong> Caches your training diary
-                  and workout logs locally so the app remains responsive inside the studio even if
-                  mobile signal drops.
+                  <strong>Third-Party Service Cookies:</strong> Embedded third-party services (such
+                  as interactive Google Maps route tools) may set their own technical cookies in
+                  line with Google&apos;s privacy policies when you open those features.
                 </li>
               </ul>
-            </div>
+            </section>
 
-            <div className="space-y-2">
+            <section className="space-y-2">
               <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
-                3. Managing or Clearing Your Cookies
+                3. Managing or Disabling Cookies
               </h2>
               <p>
-                You can clear your browser cookies at any time through your browser settings. Please
-                note that disabling essential cookies may prevent you from staying signed in or
-                booking training sessions.
+                You can block, restrict, or delete cookies and site data at any time through your web
+                browser settings (Chrome, Safari, Firefox, Edge). Please note that clearing site
+                cookies or disabling essential storage may sign you out of your account and reset
+                locally saved browser preferences.
               </p>
-            </div>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="font-display text-lg font-bold text-slate-900 uppercase">
+                4. Contact Regarding This Policy
+              </h2>
+              <p>
+                If you have questions about how cookies or browser storage are used on{' '}
+                <strong>jscpersonaltraining.co.uk</strong>, contact us at{' '}
+                <a
+                  href="mailto:jsc.pt.performance@gmail.com"
+                  className="text-rose-700 underline hover:text-rose-800"
+                >
+                  jsc.pt.performance@gmail.com
+                </a>{' '}
+                or call 07425 252 351.
+              </p>
+            </section>
           </div>
         </article>
       )}
@@ -418,8 +558,8 @@ export const AcceptCookiesPopupBanner: React.FC<AcceptCookiesPopupBannerProps> =
             <span>Cookies &amp; Privacy Notice · JSC PT &amp; Performance</span>
           </div>
           <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-            We use essential cookies and local storage to run our interactive booking diary, save
-            your fitness &amp; AI meal logs, and personalise your experience. For unregistered
+            We use essential cookies and browser storage to run our interactive booking diary, save
+            your fitness &amp; AI meal logs, and remember your preferences. For unregistered
             visitors, this cookie prompt appears every <strong>14 days</strong> until you{' '}
             <button
               type="button"
@@ -431,29 +571,38 @@ export const AcceptCookiesPopupBanner: React.FC<AcceptCookiesPopupBannerProps> =
             .
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] text-slate-400">
-            <button
-              type="button"
-              onClick={() => onOpenLegalPage('cookies-policy')}
+            <a
+              href="/cookies-policy"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenLegalPage('cookies-policy');
+              }}
               className="underline hover:text-white cursor-pointer"
             >
               Cookies Policy
-            </button>
+            </a>
             <span>·</span>
-            <button
-              type="button"
-              onClick={() => onOpenLegalPage('data-protection')}
+            <a
+              href="/data-protection"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenLegalPage('data-protection');
+              }}
               className="underline hover:text-white cursor-pointer"
             >
-              Data Protection
-            </button>
+              Data Protection Policy
+            </a>
             <span>·</span>
-            <button
-              type="button"
-              onClick={() => onOpenLegalPage('terms-and-conditions')}
+            <a
+              href="/terms-and-conditions"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenLegalPage('terms-and-conditions');
+              }}
               className="underline hover:text-white cursor-pointer"
             >
               Terms &amp; Conditions
-            </button>
+            </a>
           </div>
         </div>
 

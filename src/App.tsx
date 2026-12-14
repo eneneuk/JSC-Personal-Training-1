@@ -59,6 +59,7 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_EMAIL,
+  DEVELOPER_ADMIN_EMAIL,
   adminDeleteUserAccount,
   auth,
   commitWithOfflineResilience,
@@ -591,8 +592,7 @@ export default function App() {
     [callBusinessHours]
   );
 
-  // UI Navigation & Filters — Always land on the Home page upon coming to the site
-  const [activePage, setActivePage] = useState<
+  type AppPageKey =
     | 'home'
     | 'training-offers'
     | 'admin-accounts'
@@ -601,8 +601,35 @@ export default function App() {
     | 'fitness-tracker'
     | 'client-profile'
     | 'workout-schedule'
-    | LegalPageKey
-  >('home');
+    | LegalPageKey;
+
+  const resolvePageFromUrl = (): AppPageKey => {
+    if (typeof window === 'undefined') return 'home';
+    const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const hash = window.location.hash.toLowerCase();
+    if (path === '/terms-and-conditions' || hash === '#terms-and-conditions') {
+      return 'terms-and-conditions';
+    }
+    if (path === '/data-protection' || path === '/privacy-policy' || hash === '#data-protection') {
+      return 'data-protection';
+    }
+    if (path === '/cookies-policy' || hash === '#cookies-policy') {
+      return 'cookies-policy';
+    }
+    if (path === '/ai-meal-scanner' || hash === '#meal-photo-ai') {
+      return 'meal-photo-ai';
+    }
+    if (path === '/ai-meal-planner' || hash === '#meal-tracker-pro') {
+      return 'meal-tracker-pro';
+    }
+    if (path === '/fitness-tracker' || hash === '#fitness-tracker') {
+      return 'fitness-tracker';
+    }
+    return 'home';
+  };
+
+  // UI Navigation & Filters — Initialise from path/hash so direct links & crawlers render the right page
+  const [activePage, setActivePage] = useState<AppPageKey>(() => resolvePageFromUrl());
   const [forceOpenWeeklyPromptTrigger, setForceOpenWeeklyPromptTrigger] = useState<number>(0);
   const [dismissedSundayBannerIso, setDismissedSundayBannerIso] = useState<string>('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
@@ -1763,6 +1790,12 @@ export default function App() {
   const userAccessTier = useMemo<UserAccessTier>(() => {
     if (!currentUser || !currentUser.emailVerified) return 'free';
     if (
+      currentUser.email?.toLowerCase() === DEVELOPER_ADMIN_EMAIL.toLowerCase() ||
+      currentUser.uid === 'collett_developer_admin_uid'
+    ) {
+      return 'developer';
+    }
+    if (
       currentUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
       isCustomAdminDoc
     ) {
@@ -1770,6 +1803,7 @@ export default function App() {
     }
     const storedTier = getActiveUserAccessTier(currentUser);
     if (
+      storedTier === 'developer' ||
       storedTier === 'admin' ||
       storedTier === 'paid' ||
       storedTier === 'paying_user'
@@ -1785,13 +1819,22 @@ export default function App() {
     return hasPaidBooking ? 'paid' : 'free';
   }, [currentUser, isCustomAdminDoc, bookings]);
 
-  const isDeveloperUser = false;
+  const isDeveloperUser = useMemo(() => {
+    if (!currentUser || !currentUser.emailVerified) return false;
+    return (
+      userAccessTier === 'developer' ||
+      currentUser.uid === 'collett_developer_admin_uid' ||
+      currentUser.email?.toLowerCase() === DEVELOPER_ADMIN_EMAIL.toLowerCase()
+    );
+  }, [currentUser, userAccessTier]);
 
   const isTrainerAdmin = useMemo(() => {
     if (!currentUser || !currentUser.emailVerified) return false;
     return (
+      userAccessTier === 'developer' ||
       userAccessTier === 'admin' ||
       currentUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+      currentUser.email?.toLowerCase() === DEVELOPER_ADMIN_EMAIL.toLowerCase() ||
       isCustomAdminDoc
     );
   }, [currentUser, userAccessTier, isCustomAdminDoc]);
@@ -5413,15 +5456,28 @@ export default function App() {
     return map;
   }, [forumReplies]);
 
-  // Page Navigation Helpers (General PT Home vs Alternative Homepage vs AI Meal Scanner)
+  // Page Navigation Helpers (URL path & hash sync for Direct Links, Back/Forward, and Search Crawlers)
   useEffect(() => {
-    const onHashChange = () => {
-      if (window.location.hash === '#home') {
-        setActivePage('home');
-      } else if (window.location.hash === '#meal-photo-ai') {
+    const syncRouteFromLocation = () => {
+      const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      const hash = window.location.hash.toLowerCase();
+
+      if (path === '/terms-and-conditions' || hash === '#terms-and-conditions') {
+        setActivePage('terms-and-conditions');
+      } else if (
+        path === '/data-protection' ||
+        path === '/privacy-policy' ||
+        hash === '#data-protection'
+      ) {
+        setActivePage('data-protection');
+      } else if (path === '/cookies-policy' || hash === '#cookies-policy') {
+        setActivePage('cookies-policy');
+      } else if (path === '/ai-meal-scanner' || hash === '#meal-photo-ai') {
         setActivePage('meal-photo-ai');
-      } else if (window.location.hash === '#meal-tracker-pro') {
+      } else if (path === '/ai-meal-planner' || hash === '#meal-tracker-pro') {
         setActivePage('meal-tracker-pro');
+      } else if (hash === '#home' || (path === '' && !hash)) {
+        setActivePage('home');
       } else if (
         isPureAdminOnly &&
         [
@@ -5432,18 +5488,18 @@ export default function App() {
           '#fitness-hub',
           '#social-badges',
           '#community',
-        ].includes(window.location.hash)
+        ].includes(hash)
       ) {
         setActivePage('training-offers');
         setActiveAnalyticsSectionKey('admin');
-      } else if (window.location.hash === '#accounts' && isTrainerAdmin) {
+      } else if (hash === '#accounts' && isTrainerAdmin) {
         setActivePage('admin-accounts');
         setActiveAnalyticsSectionKey('accounts');
-      } else if (window.location.hash === '#client-profile') {
+      } else if (hash === '#client-profile') {
         setActivePage('client-profile');
-      } else if (window.location.hash === '#workout-schedule') {
+      } else if (hash === '#workout-schedule') {
         setActivePage('workout-schedule');
-      } else if (window.location.hash === '#admin' && !isTrainerAdmin) {
+      } else if (hash === '#admin' && !isTrainerAdmin) {
         setActivePage('home');
       } else if (
         [
@@ -5456,14 +5512,92 @@ export default function App() {
           '#community',
           '#social-badges',
           '#admin',
-        ].includes(window.location.hash)
+        ].includes(hash)
       ) {
         setActivePage('training-offers');
       }
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncRouteFromLocation);
+    window.addEventListener('popstate', syncRouteFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncRouteFromLocation);
+      window.removeEventListener('popstate', syncRouteFromLocation);
+    };
   }, [isTrainerAdmin, isPureAdminOnly, isRegisteredClient]);
+
+  // Dynamically synchronize document title, description, OG/Twitter meta & canonical URL per page for Google Search
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const seoByPage: Record<string, { title: string; description: string; path?: string }> = {
+      home: {
+        title: 'JSC PT & Performance | Personal Training Raunds & Rushden',
+        description:
+          'Private 1-on-1 & small-group personal training in Raunds & Rushden, Northamptonshire. Coaching, £6/hr fitness classes, AI meal scanner & custom nutrition plans.',
+        path: '/',
+      },
+      'meal-photo-ai': {
+        title: 'AI Meal Scanner & Calorie Tracker | JSC PT & Performance',
+        description:
+          'Photograph any plate or snack for instant calorie, protein, carb, sugar & salt analysis powered by JSC PT & Performance AI Meal Scanner.',
+        path: '/ai-meal-scanner',
+      },
+      'meal-tracker-pro': {
+        title: 'AI Meal Planner & UK Supermarket Shopping Lists | JSC PT & Performance',
+        description:
+          'Generate bespoke 7 & 14-day macro-calibrated meal plans with UK supermarket price comparisons and zero-waste shopping lists.',
+        path: '/ai-meal-planner',
+      },
+      'terms-and-conditions': {
+        title: 'Terms & Conditions | JSC PT & Performance',
+        description:
+          'Terms and Conditions governing personal training bookings, coaching memberships, and digital nutrition tools at JSC PT & Performance (jscpersonaltraining.co.uk).',
+        path: '/terms-and-conditions',
+      },
+      'data-protection': {
+        title: 'Data Protection Policy (UK GDPR) | JSC PT & Performance',
+        description:
+          'UK GDPR Data Protection and Privacy Policy explaining how JSC PT & Performance collects, protects, and manages client and visitor personal data.',
+        path: '/data-protection',
+      },
+      'cookies-policy': {
+        title: 'Cookies Policy | JSC PT & Performance',
+        description:
+          'Cookies and browser storage policy for JSC PT & Performance detailing essential authentication, preferences, and PECR compliance.',
+        path: '/cookies-policy',
+      },
+    };
+    const meta = seoByPage[activePage] || {
+      title: 'JSC PT & Performance | Personal Training & Coaching Diary',
+      description:
+        'Book 1-on-1 personal training, £6/hr group squads, and track fitness & nutrition in Raunds and Rushden with JSC PT & Performance.',
+    };
+    document.title = meta.title;
+
+    const canonicalUrl = `${window.location.origin}${meta.path || window.location.pathname}`;
+    const upsertMeta = (attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.content = content;
+    };
+    upsertMeta('name', 'description', meta.description);
+    upsertMeta('property', 'og:title', meta.title);
+    upsertMeta('property', 'og:description', meta.description);
+    upsertMeta('property', 'og:url', canonicalUrl);
+    upsertMeta('name', 'twitter:title', meta.title);
+    upsertMeta('name', 'twitter:description', meta.description);
+
+    let canonicalEl = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!canonicalEl) {
+      canonicalEl = document.createElement('link');
+      canonicalEl.rel = 'canonical';
+      document.head.appendChild(canonicalEl);
+    }
+    canonicalEl.href = canonicalUrl;
+  }, [activePage]);
 
   // Tick every 1 second for the real-time countdown timer in the header banner
   useEffect(() => {
@@ -5873,7 +6007,7 @@ export default function App() {
       accessTier: !currentUser ? 'guest' : userAccessTier,
     });
     if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', '#home');
+      window.history.pushState(null, '', '/');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -5882,7 +6016,7 @@ export default function App() {
     setActivePage(page);
     setMobileMenuOpen(false);
     if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', `#${page}`);
+      window.history.pushState(null, '', `/${page}`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -5904,7 +6038,7 @@ export default function App() {
       accessTier: !currentUser ? 'guest' : userAccessTier,
     });
     if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', '#meal-photo-ai');
+      window.history.pushState(null, '', '/ai-meal-scanner');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -5926,7 +6060,7 @@ export default function App() {
       accessTier: !currentUser ? 'guest' : userAccessTier,
     });
     if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', '#meal-tracker-pro');
+      window.history.pushState(null, '', '/ai-meal-planner');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -15902,9 +16036,12 @@ export default function App() {
                     </button>
                   </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => navigateToLegalPage('terms-and-conditions')}
+                <a
+                  href="/terms-and-conditions"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToLegalPage('terms-and-conditions');
+                  }}
                   aria-current={activePage === 'terms-and-conditions' ? 'page' : undefined}
                   className={`px-2 py-1 rounded-md cursor-pointer ${
                     activePage === 'terms-and-conditions'
@@ -15913,10 +16050,13 @@ export default function App() {
                   }`}
                 >
                   Terms &amp; Conditions
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigateToLegalPage('data-protection')}
+                </a>
+                <a
+                  href="/data-protection"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToLegalPage('data-protection');
+                  }}
                   aria-current={activePage === 'data-protection' ? 'page' : undefined}
                   className={`px-2 py-1 rounded-md cursor-pointer ${
                     activePage === 'data-protection'
@@ -15924,11 +16064,14 @@ export default function App() {
                       : 'hover:text-slate-900'
                   }`}
                 >
-                  Data Protection
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigateToLegalPage('cookies-policy')}
+                  Data Protection Policy
+                </a>
+                <a
+                  href="/cookies-policy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToLegalPage('cookies-policy');
+                  }}
                   aria-current={activePage === 'cookies-policy' ? 'page' : undefined}
                   className={`px-2 py-1 rounded-md cursor-pointer ${
                     activePage === 'cookies-policy'
@@ -15937,7 +16080,7 @@ export default function App() {
                   }`}
                 >
                   Cookies Policy
-                </button>
+                </a>
                 {isTrainerAdmin && (
                   <>
                     <a
@@ -16197,7 +16340,10 @@ export default function App() {
           setCookieAuthInfo(getRegisteredUserCookieInfo());
           const wasAdminBeforeSwitch = isTrainerAdmin || activeAnalyticsSectionKey === 'admin';
           const resolvedLoginTier = tier || getActiveUserAccessTier(user);
-          const isLoggingInDeveloper = false;
+          const isLoggingInDeveloper =
+            resolvedLoginTier === 'developer' ||
+            user.uid === 'collett_developer_admin_uid' ||
+            user.email?.toLowerCase() === DEVELOPER_ADMIN_EMAIL.toLowerCase();
           const isLoggingInAdmin =
             resolvedLoginTier === 'admin' ||
             user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();

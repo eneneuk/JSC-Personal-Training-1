@@ -50,6 +50,9 @@ In your SiteGround Node.js Project settings, open **Environment Variables** and 
 | `GEMINI_API_KEY` | Your paid Google AI / Gemini API key (powers AI Meal Scanner, AI Meal Planner, and dish photos) |
 | `VITE_GOOGLE_MAPS_API_KEY` | Your Google Maps JavaScript API key *(must be set before running a build)* |
 | `AUTH_SESSION_SECRET` | Any long random secret string (32+ characters) |
+| `ADMIN_TRAINER_PASSWORD` | Password for Trainer Admin (`jsc.pt.performance@gmail.com`) |
+| `DEVELOPER_ADMIN_PASSWORD` | Password for Developer Admin (`developer.admin@collettpt.co.uk`) |
+| `PAID_MEMBER_PASSWORD` | Password for Paid Member (`paid.member@collettpt.co.uk`) |
 
 ### Email Delivery (Choose ONE option)
 
@@ -70,14 +73,16 @@ In your SiteGround Node.js Project settings, open **Environment Variables** and 
 
 1. Click **Deploy** in SiteGround. SiteGround will run `npm install`, `npm run build`, and `npm start`.
 2. If a deploy fails, open **Site Tools → Node.js → Logs → View build log** and scroll just above the failure line to see the exact `npm` / `vite` error.
-3. Open `https://YOUR-TEMP-DOMAIN/api/health` — you should see `{"ok":true,"environment":"production",...}`.
+3. Open `https://YOUR-DOMAIN/api/health` — confirm you see `{"ok":true,"environment":"production",...,"geminiConfigured":true}`. If `geminiConfigured` is `false`, check `GEMINI_API_KEY` in SiteGround **Environment Variables** (make sure there are no surrounding quotes) and ensure your key has **no HTTP-referrer restrictions** (server-side calls do not send a website Referer header).
 4. Test sign-in, AI Meal Scanner, AI Meal Planner (with dish images), and booking confirmation emails.
 
 ---
 
-## Step 5: Connect Your Domain, SSL & External Allowlists
+## Step 5: Connect Your Domain, SSL, External Allowlists & Google Search Console
 
 1. In SiteGround, map your custom `.co.uk` domain to the Node.js project and ensure **HTTPS / Let's Encrypt SSL** is active (required for mobile camera/barcode scanning and GPS run/cycle tracking).
-2. Update `APP_URL` in SiteGround Environment Variables to `https://yourdomain.co.uk` and redeploy.
-3. **Google Cloud Console (Google Maps API key):** Add `https://yourdomain.co.uk/*` and `https://www.yourdomain.co.uk/*` to your API key's HTTP referrer allowlist.
-4. **Firebase Console (if using Firebase):** Add `yourdomain.co.uk` and `www.yourdomain.co.uk` under **Authentication → Settings → Authorized domains**.
+2. Update `APP_URL` in SiteGround Environment Variables to `https://jscpersonaltraining.co.uk` and redeploy.
+3. **Google Cloud Console (Google Maps API key):** Add `https://jscpersonaltraining.co.uk/*` and `https://www.jscpersonaltraining.co.uk/*` to your Maps API key's HTTP referrer allowlist *(keep `GEMINI_API_KEY` separate without HTTP-referrer restrictions)*.
+4. **Firebase Console (if using Firebase):** Add `jscpersonaltraining.co.uk` and `www.jscpersonaltraining.co.uk` under **Authentication → Settings → Authorized domains**.
+5. **Google Search Console:** Verify `https://jscpersonaltraining.co.uk` in [Google Search Console](https://search.google.com/search-console) and submit `https://jscpersonaltraining.co.uk/sitemap.xml` to speed up indexing.
+

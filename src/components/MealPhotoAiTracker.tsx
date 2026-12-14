@@ -995,16 +995,69 @@ function getUkTrafficLight(
 
 const clientAnalysisCache = new Map<string, Record<string, unknown>>();
 
+function encodeCanvasToCompactJpeg(canvas: HTMLCanvasElement, initialQuality = 0.78): string {
+  let quality = initialQuality;
+  let dataUrl = canvas.toDataURL('image/jpeg', quality);
+  while (dataUrl.length > 480000 && quality > 0.45) {
+    quality = Number((quality - 0.12).toFixed(2));
+    dataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+  return dataUrl;
+}
+
 async function compressImageFileToDataUrl(
   file: File,
-  maxWidth = 512,
+  maxWidth = 640,
   quality = 0.78
 ): Promise<{ dataUrl: string; mimeType: string }> {
+  const isHeicFile =
+    /image\/hei[cf]/i.test(file.type || '') || /\.(heic|heif)$/i.test(file.name || '');
+
+  const tryBitmapFallback = async (): Promise<{ dataUrl: string; mimeType: string } | null> => {
+    if (typeof createImageBitmap !== 'function') return null;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxDim = Math.max(bitmap.width, bitmap.height);
+      const scale = maxDim > maxWidth ? maxWidth / maxDim : 1;
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        bitmap.close();
+        return null;
+      }
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      return { dataUrl: encodeCanvasToCompactJpeg(canvas, quality), mimeType: 'image/jpeg' };
+    } catch {
+      return null;
+    }
+  };
+
   return new Promise((resolve, reject) => {
     const fallbackWithFileReader = () => {
+      if (isHeicFile) {
+        reject(
+          new Error(
+            'iPhone HEIC photo format is not supported by this browser. Please select a JPEG or PNG photo, or set iPhone Camera > Formats to "Most Compatible".'
+          )
+        );
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
         const resStr = typeof reader.result === 'string' ? reader.result : '';
+        if (resStr.length > 6_000_000) {
+          reject(
+            new Error(
+              'Image file is too large and could not be compressed in your browser. Please select a smaller JPEG or PNG photo.'
+            )
+          );
+          return;
+        }
         resolve({ dataUrl: resStr, mimeType: file.type || 'image/jpeg' });
       };
       reader.onerror = (err) => reject(err);
@@ -1028,11 +1081,15 @@ async function compressImageFileToDataUrl(
         return;
       }
       ctx.drawImage(img, 0, 0, w, h);
-      const compressed = canvas.toDataURL('image/jpeg', quality);
-      resolve({ dataUrl: compressed, mimeType: 'image/jpeg' });
+      resolve({ dataUrl: encodeCanvasToCompactJpeg(canvas, quality), mimeType: 'image/jpeg' });
     };
-    img.onerror = () => {
+    img.onerror = async () => {
       URL.revokeObjectURL(objectUrl);
+      const bitmapResult = await tryBitmapFallback();
+      if (bitmapResult) {
+        resolve(bitmapResult);
+        return;
+      }
       fallbackWithFileReader();
     };
     img.src = objectUrl;
@@ -1148,13 +1205,15 @@ async function convertSvgOrImageUrlToJpegBase64(dataUrl: string): Promise<{
         // ignore pixel sampling error
       }
 
-      const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      const jpegDataUrl = encodeCanvasToCompactJpeg(canvas, 0.82);
       const b64 = jpegDataUrl.split(',')[1] || '';
       resolve({ base64: b64, mimeType: 'image/jpeg', visualProfile });
     };
     img.onerror = () => {
       const fallbackB64 = dataUrl.includes(',') ? dataUrl.split(',')[1] || '' : '';
-      resolve({ base64: fallbackB64, mimeType: 'image/jpeg', visualProfile: defaultProfile });
+      const headerMatch = dataUrl.match(/^data:([^;]+);/i);
+      const preservedMime = headerMatch?.[1] || 'image/jpeg';
+      resolve({ base64: fallbackB64, mimeType: preservedMime, visualProfile: defaultProfile });
     };
     img.src = dataUrl;
   });
@@ -2972,10 +3031,13 @@ export const MealPhotoAiTracker: React.FC<MealPhotoAiTrackerProps> = ({
         cleanHint,
         true
       );
-    } catch {
+    } catch (uploadErr) {
       setFeedbackNotice({
         type: 'warning',
-        text: 'Could not read image file. Please try another meal photo.',
+        text:
+          uploadErr instanceof Error && uploadErr.message
+            ? uploadErr.message
+            : 'Could not read image file. Please try another JPEG or PNG meal photo.',
       });
     } finally {
       e.target.value = '';
@@ -3134,7 +3196,14 @@ export const MealPhotoAiTracker: React.FC<MealPhotoAiTrackerProps> = ({
           }),
         });
 
-        const parsedJson = await res.json().catch(() => ({}));
+        const rawResponseText = await res.text();
+        let parsedJson: Record<string, unknown> = {};
+        try {
+          parsedJson = rawResponseText ? (JSON.parse(rawResponseText) as Record<string, unknown>) : {};
+        } catch {
+          parsedJson = {};
+        }
+
         if (parsedJson?.fairUsage) {
           setFairUsage(parsedJson.fairUsage as FairUsageSnapshot);
         }
@@ -3142,13 +3211,24 @@ export const MealPhotoAiTracker: React.FC<MealPhotoAiTrackerProps> = ({
           setFeedbackNotice({
             type: 'warning',
             text:
-              parsedJson?.error ||
+              String(parsedJson?.error || '') ||
               'You have used all 3 complimentary visitor preview scans. Register to unlock unlimited AI Meal Scanner access during your 7-Day Free Access period!',
           });
           return;
         }
         if (!res.ok) {
-          throw new Error(parsedJson.error || `Server returned ${res.status}`);
+          if (res.status === 413) {
+            throw new Error(
+              'Uploaded photo payload exceeded server upload limits (HTTP 413). Please try a smaller or cropped JPEG photo.'
+            );
+          }
+          if (res.status === 504 || res.status === 502) {
+            throw new Error(
+              String(parsedJson.error || '') ||
+                `Live AI Vision server returned HTTP ${res.status}. Please wait a moment and click "Analyse Meal Photo with AI" to retry.`
+            );
+          }
+          throw new Error(String(parsedJson.error || '') || `Server returned HTTP ${res.status}`);
         }
 
         data = parsedJson;

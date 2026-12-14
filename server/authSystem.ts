@@ -71,6 +71,11 @@ const STANDARD_SIGNUP_FREE_TRIAL_DAYS = 7;
 const STANDARD_SIGNUP_FREE_TRIAL_MS = STANDARD_SIGNUP_FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000;
 
 const ADMIN_EMAIL = 'jsc.pt.performance@gmail.com';
+const rawConfiguredDeveloperEmail = (process.env.DEVELOPER_ADMIN_EMAIL || '').trim().toLowerCase();
+const DEVELOPER_ADMIN_EMAIL =
+  rawConfiguredDeveloperEmail && rawConfiguredDeveloperEmail !== 'eneneuk@gmail.com'
+    ? rawConfiguredDeveloperEmail
+    : 'developer.admin@collettpt.co.uk';
 const PAID_MEMBER_EMAIL = 'paid.member@collettpt.co.uk';
 
 const CORE_ACCOUNTS: Array<{
@@ -78,21 +83,43 @@ const CORE_ACCOUNTS: Array<{
   email: string;
   displayName: string;
   accessTier: ServerUserAccessTier;
-  envPasswordKey: 'ADMIN_INITIAL_PASSWORD' | 'MEMBER_INITIAL_PASSWORD';
+  envPasswordKeys: string[];
 }> = [
   {
     uid: 'collett_paid_member_uid',
     email: PAID_MEMBER_EMAIL,
     displayName: 'Jordan Paid (Collett PT Member)',
     accessTier: 'paid',
-    envPasswordKey: 'MEMBER_INITIAL_PASSWORD',
+    envPasswordKeys: [
+      'PAID_MEMBER_PASSWORD',
+      'MEMBER_INITIAL_PASSWORD',
+      'paid_member_password',
+      'paid_member',
+    ],
   },
   {
     uid: 'collett_trainer_admin_uid',
     email: ADMIN_EMAIL,
     displayName: 'Jake Collett',
     accessTier: 'admin',
-    envPasswordKey: 'ADMIN_INITIAL_PASSWORD',
+    envPasswordKeys: [
+      'ADMIN_TRAINER_PASSWORD',
+      'ADMIN_INITIAL_PASSWORD',
+      'admin_trainer_password',
+      'admin_trainer',
+    ],
+  },
+  {
+    uid: 'collett_developer_admin_uid',
+    email: DEVELOPER_ADMIN_EMAIL,
+    displayName: 'Developer Admin (Collett PT)',
+    accessTier: 'developer',
+    envPasswordKeys: [
+      'DEVELOPER_ADMIN_PASSWORD',
+      'DEVELOPER_INITIAL_PASSWORD',
+      'developer_admin_password',
+      'developer_admin',
+    ],
   },
 ];
 
@@ -164,6 +191,7 @@ function hashVerificationCode(email: string, code: string): string {
 function resolveTierForEmail(email: string, existingTier?: ServerUserAccessTier): ServerUserAccessTier {
   const lower = email.toLowerCase();
   if (lower === ADMIN_EMAIL) return 'admin';
+  if (lower === DEVELOPER_ADMIN_EMAIL) return 'developer';
   if (lower === PAID_MEMBER_EMAIL) return 'paid';
   return existingTier === 'developer' ? 'free' : existingTier || 'free';
 }
@@ -212,18 +240,18 @@ function loadAuthStore(): AuthStoreData {
 
   const deletedEmailSet = new Set(store.deletedEmails || []);
 
-  // Ensure the core accounts exist in metadata (without hardcoded passwords), skipping any non-admin account deleted by an Admin
+  // Ensure the core accounts exist in metadata (without hardcoded passwords), removing any legacy removed email and skipping non-admin accounts deleted by an Admin
   let changed = false;
   const now = Date.now();
   const legacyRemovedCount = store.accounts.length;
   store.accounts = store.accounts.filter(
-    (a) => a.uid !== 'collett_developer_admin_uid' && a.accessTier !== 'developer'
+    (a) => a.email.toLowerCase() !== 'eneneuk@gmail.com'
   );
   if (store.accounts.length !== legacyRemovedCount) {
     changed = true;
   }
   for (const core of CORE_ACCOUNTS) {
-    const isProtectedAdmin = core.accessTier === 'admin';
+    const isProtectedAdmin = core.accessTier === 'admin' || core.accessTier === 'developer';
     if (!isProtectedAdmin && deletedEmailSet.has(core.email.toLowerCase())) {
       continue;
     }
@@ -1104,108 +1132,14 @@ function buildPasswordResetSystemEmail(params: {
 function getCoreEnvPassword(email: string): string {
   const core = CORE_ACCOUNTS.find((c) => c.email === email.toLowerCase());
   if (!core) return '';
-  return (process.env[core.envPasswordKey] || '').trim();
+  for (const envKey of core.envPasswordKeys) {
+    const val = (process.env[envKey] || '').trim();
+    if (val) return val;
+  }
+  return '';
 }
 
 export function registerAuthRoutes(app: Express): void {
-  // Check whether any core accounts still require one-time initial password setup
-  app.get('/api/auth/bootstrap-status', (_req: Request, res: Response) => {
-    const store = loadAuthStore();
-    const unclaimedEmails = CORE_ACCOUNTS.filter((core) => {
-      if (getCoreEnvPassword(core.email)) return false;
-      const acct = store.accounts.find((a) => a.email.toLowerCase() === core.email);
-      return !acct || !acct.passwordHash;
-    }).map((c) => ({
-      email: c.email,
-      displayName: c.displayName,
-      accessTier: c.accessTier,
-    }));
-
-    res.status(200).json({
-      needsBootstrap: unclaimedEmails.length > 0,
-      unclaimedEmails,
-      serverEmailConfigured: isServerEmailConfigured(),
-    });
-  });
-
-  // One-time initial password setup for unclaimed core accounts (locks permanently once claimed or when env password is set)
-  app.post('/api/auth/bootstrap-claim', (req: Request, res: Response) => {
-    const email = normalizeEmail(req.body?.email);
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const confirmPassword =
-      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
-
-    if (!isValidEmail(email)) {
-      res.status(400).json({ error: 'Please select a valid email address.' });
-      return;
-    }
-    const core = CORE_ACCOUNTS.find((c) => c.email === email);
-    if (!core) {
-      res.status(403).json({ error: 'This email address is not eligible for initial setup.' });
-      return;
-    }
-    if (getCoreEnvPassword(email)) {
-      res.status(409).json({
-        error: 'This account password is already managed by server environment configuration.',
-      });
-      return;
-    }
-    if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
-      res.status(400).json({
-        error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
-      });
-      return;
-    }
-    if (password !== confirmPassword) {
-      res.status(400).json({ error: 'Passwords do not match. Please enter the same password twice.' });
-      return;
-    }
-
-    const store = loadAuthStore();
-    const acct = store.accounts.find((a) => a.email.toLowerCase() === email);
-    if (acct && acct.passwordHash) {
-      res.status(409).json({
-        error: 'Initial password setup has already been completed for this account. Use Forgot My Password to reset it.',
-      });
-      return;
-    }
-
-    const now = Date.now();
-    const passwordHash = hashPasswordScrypt(password);
-    if (acct) {
-      acct.passwordHash = passwordHash;
-      acct.emailVerified = true;
-      acct.updatedAt = now;
-    } else {
-      store.accounts.push({
-        uid: core.uid,
-        email: core.email,
-        displayName: core.displayName,
-        passwordHash,
-        emailVerified: true,
-        accessTier: core.accessTier,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-    saveAuthStore(store);
-
-    const userPayload = {
-      uid: core.uid,
-      email: core.email,
-      displayName: core.displayName,
-      emailVerified: true,
-      accessTier: core.accessTier,
-    };
-    const token = signSessionToken(userPayload);
-    setSessionCookie(req, res, token);
-    res.status(200).json({
-      ok: true,
-      token,
-      user: userPayload,
-      message: `Password saved for ${core.email}. You are now signed in.`,
-    });
-  });
 
   // Email & Password Login ONLY (no usernames)
   app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -1249,9 +1183,8 @@ export function registerAuthRoutes(app: Express): void {
     if (!valid) {
       if (!envInitialPassword && !acct.passwordHash && CORE_ACCOUNTS.some((c) => c.email === email)) {
         res.status(401).json({
-          code: 'NEEDS_INITIAL_PASSWORD',
           error:
-            'No password has been set for this account yet. Use First-Run Account Password Setup below or Forgot My Password.',
+            'No password is configured for this account in Settings → Secrets yet. Please add it in Secrets or use Forgot My Password.',
         });
         return;
       }
@@ -2334,9 +2267,11 @@ export function registerAuthRoutes(app: Express): void {
 
     const protectedEmails = new Set<string>([
       ADMIN_EMAIL.toLowerCase(),
+      DEVELOPER_ADMIN_EMAIL.toLowerCase(),
     ]);
     const protectedUids = new Set<string>([
       'collett_trainer_admin_uid',
+      'collett_developer_admin_uid',
     ]);
 
     if (

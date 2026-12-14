@@ -212,7 +212,7 @@ async function generateJsonWithModelFallback(
   const modelsToTry: Array<{ model: string; useThinking: boolean }> = [];
   if (preferLiteFirst) {
     if (now >= liteModelCooldownUntilMs) {
-      modelsToTry.push({ model: 'gemini-3.1-flash-lite', useThinking: false });
+      modelsToTry.push({ model: 'gemini-3.5-flash-lite', useThinking: false });
     }
     if (now >= primaryModelCooldownUntilMs) {
       modelsToTry.push({ model: 'gemini-4-hydrogen', useThinking: true });
@@ -222,9 +222,10 @@ async function generateJsonWithModelFallback(
       modelsToTry.push({ model: 'gemini-4-hydrogen', useThinking: true });
     }
     if (now >= liteModelCooldownUntilMs) {
-      modelsToTry.push({ model: 'gemini-3.1-flash-lite', useThinking: false });
+      modelsToTry.push({ model: 'gemini-3.5-flash-lite', useThinking: false });
     }
   }
+  modelsToTry.push({ model: 'gemini-2.5-flash', useThinking: false });
 
   for (const candidate of modelsToTry) {
     try {
@@ -2365,7 +2366,7 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
 }`;
 
         const groundingModel =
-          Date.now() >= primaryModelCooldownUntilMs ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
+          Date.now() >= primaryModelCooldownUntilMs ? 'gemini-4-hydrogen' : 'gemini-3.5-flash-lite';
 
         const response = await withAiTimeout(
           ai.models.generateContent({

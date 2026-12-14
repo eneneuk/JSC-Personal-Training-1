@@ -95,6 +95,7 @@ SCOPES.forEach((scope) => {
 });
 
 export const ADMIN_EMAIL = 'jsc.pt.performance@gmail.com';
+export const DEVELOPER_ADMIN_EMAIL = 'developer.admin@collettpt.co.uk';
 
 export const OFFLINE_CACHE_KEYS = {
   OFFERS: 'collett_offline_cache_offers_v1',
@@ -481,6 +482,12 @@ const CORE_ACCOUNT_METADATA: CoreAccountMetadata[] = [
     email: ADMIN_EMAIL,
     displayName: 'Jake Collett',
   },
+  {
+    uid: 'collett_developer_admin_uid',
+    tier: 'developer',
+    email: DEVELOPER_ADMIN_EMAIL,
+    displayName: 'Developer Admin (Collett PT)',
+  },
 ];
 
 export const STANDARD_SIGNUP_FREE_TRIAL_DAYS = 7;
@@ -570,11 +577,13 @@ const CORE_USERS_PURGE_EPOCH_KEY = 'collett_purge_keep_3_core_users_v2';
 const CORE_KEEP_USER_UIDS = new Set<string>([
   'collett_paid_member_uid',
   'collett_trainer_admin_uid',
+  'collett_developer_admin_uid',
 ]);
 
 const CORE_KEEP_USER_EMAILS = new Set<string>([
   'paid.member@collettpt.co.uk',
   ADMIN_EMAIL.toLowerCase(),
+  DEVELOPER_ADMIN_EMAIL.toLowerCase(),
 ]);
 
 const DELETED_LEGACY_USER_NAMES = new Set<string>([
@@ -621,11 +630,14 @@ export function isProtectedAdminAccount(
 ): boolean {
   const cleanUid = (uid || '').trim().toLowerCase();
   const cleanEmail = (email || '').trim().toLowerCase();
-  if (accessTier === 'admin') return true;
-  if (cleanEmail === ADMIN_EMAIL.toLowerCase()) {
+  if (accessTier === 'admin' || accessTier === 'developer') return true;
+  if (
+    cleanEmail === ADMIN_EMAIL.toLowerCase() ||
+    cleanEmail === DEVELOPER_ADMIN_EMAIL.toLowerCase()
+  ) {
     return true;
   }
-  if (cleanUid === 'collett_trainer_admin_uid') {
+  if (cleanUid === 'collett_trainer_admin_uid' || cleanUid === 'collett_developer_admin_uid') {
     return true;
   }
   return false;
@@ -1185,6 +1197,9 @@ export function getActiveUserAccessTier(user: User | null): UserAccessTier {
   if (emailLower === ADMIN_EMAIL.toLowerCase()) {
     return 'admin';
   }
+  if (emailLower === DEVELOPER_ADMIN_EMAIL.toLowerCase()) {
+    return 'developer';
+  }
   if (
     inMemoryVerifiedSession &&
     inMemoryVerifiedSession.email.toLowerCase() === emailLower &&
@@ -1218,7 +1233,11 @@ export function upgradeActiveUserToPaidTier(
 ): void {
   if (typeof window === 'undefined') return;
   const targetEmail = (user?.email || auth.currentUser?.email || '').trim().toLowerCase();
-  if (!targetEmail || targetEmail === ADMIN_EMAIL.toLowerCase())
+  if (
+    !targetEmail ||
+    targetEmail === ADMIN_EMAIL.toLowerCase() ||
+    targetEmail === DEVELOPER_ADMIN_EMAIL.toLowerCase()
+  )
     return;
 
   try {
@@ -1368,16 +1387,6 @@ export interface ForgotPasswordEmailResult {
   message: string;
 }
 
-export interface BootstrapAuthStatus {
-  needsBootstrap: boolean;
-  unclaimedEmails: Array<{
-    email: string;
-    displayName: string;
-    accessTier: UserAccessTier;
-  }>;
-  serverEmailConfigured: boolean;
-}
-
 export type DetectedEmailAuthAction =
   | {
       type: 'complete_registration';
@@ -1487,75 +1496,6 @@ export function detectAuthEmailActionFromUrl(): DetectedEmailAuthAction | null {
   }
 
   return null;
-}
-
-export async function getServerAuthBootstrapStatus(): Promise<BootstrapAuthStatus> {
-  try {
-    const resp = await fetch('/api/auth/bootstrap-status', { method: 'GET' });
-    if (!resp.ok) {
-      return { needsBootstrap: false, unclaimedEmails: [], serverEmailConfigured: false };
-    }
-    return (await resp.json()) as BootstrapAuthStatus;
-  } catch {
-    return { needsBootstrap: false, unclaimedEmails: [], serverEmailConfigured: false };
-  }
-}
-
-export async function claimInitialCoreAccountPassword(
-  emailRaw: string,
-  password: string,
-  confirmPassword: string
-): Promise<{ user: User; accessTier: UserAccessTier; message: string }> {
-  const email = emailRaw.trim().toLowerCase();
-  if (!isValidEmailAddress(email)) {
-    throw new Error('Please enter a valid email address.');
-  }
-  if (password.length < MIN_AUTH_PASSWORD_LENGTH) {
-    throw new Error(`Password must be at least ${MIN_AUTH_PASSWORD_LENGTH} characters long.`);
-  }
-  if (password !== confirmPassword) {
-    throw new Error('Passwords do not match. Please enter your password twice accurately.');
-  }
-
-  const resp = await fetch('/api/auth/bootstrap-claim', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    },
-    body: JSON.stringify({ email, password, confirmPassword }),
-  });
-  const data = (await resp.json().catch(() => ({}))) as {
-    error?: string;
-    token?: string;
-    message?: string;
-    user?: {
-      uid: string;
-      email: string;
-      displayName: string;
-      emailVerified: boolean;
-      accessTier: UserAccessTier;
-    };
-  };
-  if (!resp.ok || !data.user || !data.token) {
-    throw new Error(data.error || 'Could not complete initial password setup.');
-  }
-
-  upsertDirectoryAccount(data.user);
-  setRegisteredUserCookie(data.user.email, data.user.displayName);
-  setActiveVerifiedEmailSession(data.user, data.token);
-
-  return {
-    user: createSyntheticFirebaseUser(
-      data.user.uid,
-      data.user.email,
-      data.user.displayName,
-      true
-    ),
-    accessTier: data.user.accessTier,
-    message: data.message || `Password set for ${data.user.email}.`,
-  };
 }
 
 /**
@@ -2113,7 +2053,6 @@ export async function signInWithEmailAndPasswordAccount(
   // 1. Verify credentials on our Express server (/api/auth/login) with scrypt
   let serverErrorMessage =
     'Incorrect email address or password. Please check your credentials or use Forgot My Password.';
-  let serverErrorCode: string | undefined;
   let serverStatus = 0;
 
   try {
@@ -2171,14 +2110,13 @@ export async function signInWithEmailAndPasswordAccount(
     if (data.error) {
       serverErrorMessage = data.error;
     }
-    serverErrorCode = data.code;
   } catch {
     serverErrorMessage =
       'Unable to reach the sign-in service right now. Please check your connection and try again.';
   }
 
-  // If the server explicitly indicates first-run setup or unverified email, surface that immediately
-  if (serverErrorCode === 'NEEDS_INITIAL_PASSWORD' || serverStatus === 403) {
+  // If the server explicitly indicates unverified email, surface that immediately
+  if (serverStatus === 403) {
     throw new Error(serverErrorMessage);
   }
 
@@ -2196,9 +2134,11 @@ export async function signInWithEmailAndPasswordAccount(
     const resolvedTier: UserAccessTier =
       email === ADMIN_EMAIL.toLowerCase()
         ? 'admin'
-        : email === 'paid.member@collettpt.co.uk'
-          ? 'paid'
-          : getActiveUserAccessTier(cred.user);
+        : email === DEVELOPER_ADMIN_EMAIL.toLowerCase()
+          ? 'developer'
+          : email === 'paid.member@collettpt.co.uk'
+            ? 'paid'
+            : getActiveUserAccessTier(cred.user);
 
     const existingTrial = getActiveUserStandard7DayTrial(cred.user.uid, email);
     upsertDirectoryAccount({

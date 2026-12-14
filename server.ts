@@ -28,22 +28,48 @@ const PORT = Number(process.env.PORT) || 3000;
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedApiKey: string | undefined;
 
-function getAiClient(): GoogleGenAI | null {
-  let apiKey = process.env.GEMINI_API_KEY;
+function normalizeEnvApiKey(raw: string | undefined): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  if (
+    !cleaned ||
+    cleaned === 'MY_GEMINI_API_KEY' ||
+    cleaned === 'YOUR_GEMINI_API_KEY' ||
+    cleaned.startsWith('REPLACE_')
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function resolveConfiguredGeminiApiKey(): string {
+  let apiKey =
+    normalizeEnvApiKey(process.env.GEMINI_API_KEY) ||
+    normalizeEnvApiKey(process.env.GOOGLE_GEMINI_API_KEY) ||
+    normalizeEnvApiKey(process.env.GOOGLE_API_KEY);
   if (!apiKey) {
     try {
       if (fs.existsSync('/proc/52/environ')) {
         const envStr = fs.readFileSync('/proc/52/environ', 'utf-8');
         const match = envStr.split('\0').find((s: string) => s.startsWith('GEMINI_API_KEY='));
         if (match) {
-          apiKey = match.slice('GEMINI_API_KEY='.length);
-          process.env.GEMINI_API_KEY = apiKey;
+          apiKey = normalizeEnvApiKey(match.slice('GEMINI_API_KEY='.length));
+          if (apiKey) {
+            process.env.GEMINI_API_KEY = apiKey;
+          }
         }
       }
     } catch {
       // ignore proc read failure
     }
   }
+  return apiKey;
+}
+
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = resolveConfiguredGeminiApiKey();
   if (!apiKey) {
     return null;
   }
@@ -255,7 +281,7 @@ async function callSingleVisionModel(
   ai: GoogleGenAI,
   modelName: string,
   contents: unknown,
-  timeoutMs = 25000,
+  timeoutMs = 15000,
   useMealSchema = true
 ): Promise<string> {
   const config: Record<string, unknown> = {
@@ -266,10 +292,8 @@ async function callSingleVisionModel(
   }
   if (modelName === 'gemini-4-hydrogen') {
     config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-  } else if (modelName === 'gemini-3.1-flash-lite') {
+  } else if (modelName === 'gemini-3.5-flash-lite') {
     config.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
-  } else {
-    config.temperature = 0.15;
   }
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -303,16 +327,53 @@ async function callSingleVisionModel(
   }
 }
 
+function isNonRetryableGeminiCredentialError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  return (
+    raw.includes('API_KEY_INVALID') ||
+    raw.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+    lower.includes('api key not valid') ||
+    lower.includes('requests from referer') ||
+    lower.includes('prepayment credits')
+  );
+}
+
 async function generateJsonWithFallback(
   ai: GoogleGenAI,
   contents: unknown,
   useMealSchema = true
 ): Promise<string> {
-  try {
-    return await callSingleVisionModel(ai, 'gemini-4-hydrogen', contents, 25000, useMealSchema);
-  } catch {
-    return await callSingleVisionModel(ai, 'gemini-3.1-flash-lite', contents, 25000, useMealSchema);
+  const candidates = [
+    { model: 'gemini-4-hydrogen', timeoutMs: 14000 },
+    { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
+    { model: 'gemini-2.5-flash', timeoutMs: 15000 },
+  ];
+
+  let lastError: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      return await callSingleVisionModel(
+        ai,
+        candidate.model,
+        contents,
+        candidate.timeoutMs,
+        useMealSchema
+      );
+    } catch (err) {
+      lastError = err;
+      console.error(
+        `[AI Meal Scanner] Model ${candidate.model} failed:`,
+        err instanceof Error ? err.message : String(err)
+      );
+      if (isNonRetryableGeminiCredentialError(err)) {
+        throw err;
+      }
+    }
   }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('All configured Gemini vision models failed.');
 }
 
 function extractGeminiApiErrorResponse(err: unknown): {
@@ -324,6 +385,18 @@ function extractGeminiApiErrorResponse(err: unknown): {
   const lower = rawMessage.toLowerCase();
 
   if (
+    rawMessage.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+    lower.includes('requests from referer') ||
+    lower.includes('referer')
+  ) {
+    return {
+      status: 403,
+      errorCode: 'GEMINI_KEY_REFERRER_RESTRICTED',
+      error:
+        'Your server GEMINI_API_KEY is blocked because it has browser HTTP-referrer restrictions. Server-side requests do not send a website Referer header — please update GEMINI_API_KEY on your server to an unrestricted or API-scoped server key.',
+    };
+  }
+  if (
     rawMessage.includes('402') ||
     lower.includes('prepayment credits') ||
     (rawMessage.includes('RESOURCE_EXHAUSTED') && lower.includes('billing'))
@@ -332,7 +405,7 @@ function extractGeminiApiErrorResponse(err: unknown): {
       status: 402,
       errorCode: 'GEMINI_BILLING_DEPLETED',
       error:
-        'Gemini AI prepayment credits are depleted on the connected project. Please manage billing in AI Studio or select a billing-enabled API key in Settings > Secrets so photos can be analysed.',
+        'Gemini AI billing credits are exhausted on the connected API project. Check Google Cloud / AI Studio billing so meal photographs can be analysed.',
     };
   }
   if (
@@ -344,7 +417,7 @@ function extractGeminiApiErrorResponse(err: unknown): {
       status: 429,
       errorCode: 'GEMINI_QUOTA_EXCEEDED',
       error:
-        'Gemini AI quota reached (RESOURCE_EXHAUSTED). Please select a billing-enabled API key in Settings > Secrets or retry shortly.',
+        'Gemini AI rate limit or quota reached right now (RESOURCE_EXHAUSTED). Please wait a few moments and retry, or check your server GEMINI_API_KEY quota.',
     };
   }
   if (
@@ -358,7 +431,21 @@ function extractGeminiApiErrorResponse(err: unknown): {
       status: 403,
       errorCode: 'GEMINI_API_KEY_INVALID',
       error:
-        'Gemini API key is invalid or lacks permission. Please check or select a valid API key in Settings > Secrets.',
+        'Server GEMINI_API_KEY was rejected by Google AI as invalid or missing Generative Language API permission. Verify GEMINI_API_KEY in your hosting Environment Variables (without surrounding quotes).',
+    };
+  }
+  if (
+    rawMessage.includes('400') &&
+    (lower.includes('unable to process input image') ||
+      lower.includes('unsupported mime') ||
+      lower.includes('invalid image') ||
+      lower.includes('invalid_argument'))
+  ) {
+    return {
+      status: 400,
+      errorCode: 'GEMINI_INVALID_IMAGE',
+      error:
+        'The uploaded photo format could not be processed by Gemini Vision. Please upload a clear JPEG or PNG photo of your meal.',
     };
   }
   if (rawMessage.includes('404') || rawMessage.includes('NOT_FOUND')) {
@@ -366,7 +453,7 @@ function extractGeminiApiErrorResponse(err: unknown): {
       status: 502,
       errorCode: 'GEMINI_MODEL_NOT_FOUND',
       error:
-        'Configured Gemini model was unavailable. Please verify model access and try again.',
+        'No configured Gemini Vision model was accessible with the current server API key. Verify Generative Language API access on the server key and try again.',
     };
   }
   if (lower.includes('timed out')) {
@@ -380,7 +467,7 @@ function extractGeminiApiErrorResponse(err: unknown): {
     status: 502,
     errorCode: 'GEMINI_UPSTREAM_ERROR',
     error:
-      'Live Gemini AI photo analysis could not complete. Please verify your Gemini API key and billing in Settings > Secrets and try again.',
+      'Live Gemini AI photo analysis could not complete right now. Please verify your server GEMINI_API_KEY is active and retry.',
   };
 }
 
@@ -402,12 +489,70 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
 
+  const resolvePublicSiteUrl = (req: express.Request): string => {
+    const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl && !envUrl.includes('MY_APP_URL') && /^https?:\/\//i.test(envUrl)) {
+      return envUrl;
+    }
+    const host = req.get('host');
+    if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
+      return `${req.protocol || 'https'}://${host}`;
+    }
+    return 'https://jscpersonaltraining.co.uk';
+  };
+
   app.get('/api/health', (_req, res) => {
     res.status(200).json({
       ok: true,
       environment: process.env.NODE_ENV || 'development',
       uptimeSeconds: Math.round(process.uptime()),
+      geminiConfigured: Boolean(resolveConfiguredGeminiApiKey()),
     });
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const siteUrl = resolvePublicSiteUrl(req);
+    res
+      .status(200)
+      .type('text/plain; charset=utf-8')
+      .send(
+        [
+          'User-agent: *',
+          'Allow: /',
+          'Disallow: /api/',
+          '',
+          `Sitemap: ${siteUrl}/sitemap.xml`,
+          '',
+        ].join('\n')
+      );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const siteUrl = resolvePublicSiteUrl(req);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const urls = [
+      { loc: `${siteUrl}/`, changefreq: 'weekly', priority: '1.0' },
+      { loc: `${siteUrl}/ai-meal-scanner`, changefreq: 'weekly', priority: '0.9' },
+      { loc: `${siteUrl}/ai-meal-planner`, changefreq: 'weekly', priority: '0.9' },
+      { loc: `${siteUrl}/terms-and-conditions`, changefreq: 'monthly', priority: '0.4' },
+      { loc: `${siteUrl}/data-protection`, changefreq: 'monthly', priority: '0.4' },
+      { loc: `${siteUrl}/cookies-policy`, changefreq: 'monthly', priority: '0.4' },
+    ];
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls
+  .map(
+    (entry) => `  <url>
+    <loc>${entry.loc}</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>${entry.changefreq}</changefreq>
+    <priority>${entry.priority}</priority>
+  </url>`
+  )
+  .join('\n')}
+</urlset>
+`;
+    res.status(200).type('application/xml; charset=utf-8').send(xml);
   });
 
   app.get('/api/maps-config', (_req, res) => {
@@ -2020,16 +2165,6 @@ Return accurate estimates:
   const handleMealPhotoAnalysis = async (req: express.Request, res: express.Response) => {
     const userKey = resolveQuotaUserKey(req);
     const planTier = resolveQuotaPlanTier(req);
-    const quotaCheck = consumeFairUsageQuota(userKey, 'aiMealTracker', planTier);
-    if (!quotaCheck.allowed) {
-      res.status(429).json({
-        errorCode: 'FAIR_USAGE_LIMIT_REACHED',
-        error: quotaCheck.snapshot.aiMealTracker.blockedMessage,
-        fairUsage: quotaCheck.snapshot,
-      });
-      return;
-    }
-    const latestFairUsage = quotaCheck.snapshot;
     const {
       imageBase64,
       mimeType = 'image/jpeg',
@@ -2039,11 +2174,12 @@ Return accurate estimates:
     } = req.body || {};
 
     const activeUserNote = String(userContextNote || userContextHint || '').trim();
+    let latestFairUsage = getFairUsageSnapshot(userKey, planTier);
 
     try {
       const cleanBase64 =
         typeof imageBase64 === 'string'
-          ? imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '')
+          ? imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').trim()
           : '';
 
       if (!cleanBase64 && !activeUserNote) {
@@ -2051,6 +2187,29 @@ Return accurate estimates:
           errorCode: 'MISSING_INPUT',
           error: 'Please upload a meal photograph or enter a meal description to analyse.',
           fairUsage: latestFairUsage,
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+      if (!ai) {
+        console.error('[AI Meal Scanner] Missing GEMINI_API_KEY environment variable on server.');
+        res.status(503).json({
+          errorCode: 'GEMINI_KEY_MISSING',
+          error:
+            'AI Meal Scanner is temporarily unavailable because GEMINI_API_KEY is not configured in the server environment variables.',
+          fairUsage: latestFairUsage,
+        });
+        return;
+      }
+
+      const quotaCheck = consumeFairUsageQuota(userKey, 'aiMealTracker', planTier);
+      latestFairUsage = quotaCheck.snapshot;
+      if (!quotaCheck.allowed) {
+        res.status(429).json({
+          errorCode: 'FAIR_USAGE_LIMIT_REACHED',
+          error: quotaCheck.snapshot.aiMealTracker.blockedMessage,
+          fairUsage: quotaCheck.snapshot,
         });
         return;
       }
@@ -2065,17 +2224,6 @@ Return accurate estimates:
       const cachedResult = analysisCache.get(cacheKey);
       if (cachedResult) {
         res.json({ ...cachedResult, cached: true, fairUsage: latestFairUsage });
-        return;
-      }
-
-      const ai = getAiClient();
-      if (!ai) {
-        res.status(503).json({
-          errorCode: 'GEMINI_KEY_MISSING',
-          error:
-            'Gemini API key is not configured on the server. Please add a valid Gemini API key in Settings > Secrets to analyse meal photographs.',
-          fairUsage: latestFairUsage,
-        });
         return;
       }
 
@@ -2174,6 +2322,10 @@ CRITICAL ACCURACY, SNACK RECOGNITION & NAMING RULES:
       setCacheEntry(cacheKey, payload);
       res.json({ ...payload, fairUsage: latestFairUsage });
     } catch (err) {
+      console.error(
+        '[AI Meal Scanner] /api/meals/analyze-photo failed:',
+        err instanceof Error ? err.message : String(err)
+      );
       const apiErr = extractGeminiApiErrorResponse(err);
       res.status(apiErr.status).json({
         errorCode: apiErr.errorCode,
@@ -3587,7 +3739,7 @@ Return ONLY valid JSON matching this exact structure:
         if (ai) {
           try {
             const visionResp = await ai.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
+              model: 'gemini-3.5-flash-lite',
               contents: [
                 {
                   inlineData: {
@@ -4089,7 +4241,6 @@ Instructions:
         contents: prompt,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          temperature: 0.4,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

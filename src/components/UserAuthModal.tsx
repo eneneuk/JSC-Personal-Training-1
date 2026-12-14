@@ -3,7 +3,6 @@ import { User } from 'firebase/auth';
 import {
   ArrowLeft,
   Check,
-  Cookie,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,21 +10,17 @@ import {
   LogOut,
   Mail,
   RefreshCw,
-  ShieldCheck,
   UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
-  BootstrapAuthStatus,
-  claimInitialCoreAccountPassword,
   completeNewClientRegistrationWithPassword,
   completePasswordResetWithNewPassword,
   DEFAULT_FREE_USER_EMAIL,
   DEFAULT_FREE_USER_UID,
   DetectedEmailAuthAction,
   getActiveUserAccessTier,
-  getServerAuthBootstrapStatus,
   isValidEmailAddress,
   logOutUser,
   MIN_AUTH_PASSWORD_LENGTH,
@@ -37,10 +32,7 @@ import {
   verifyPasswordResetEmailLink,
   verifyRegistrationTokenOnServer,
 } from '../firebase';
-import {
-  getKnownRegisteredUserLocalHint,
-  getRegisteredUserCookieInfo,
-} from '../utils/registeredUserCookie';
+import { getRegisteredUserCookieInfo } from '../utils/registeredUserCookie';
 import { markRegisteredAndAcceptedTerms } from './LegalAndCookiesManager';
 import { GoogleCloudSecurityAssurance } from './GoogleCloudSecurityAssurance';
 import {
@@ -79,11 +71,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   onClearPendingEmailAction,
   currentUser,
   currentAccessTier,
-  isRecognisedByCookie,
   onClose,
   onAuthSuccess,
   onRegisteredPendingConfirmation,
-  onCookieCleared,
   onSignedOut,
 }) => {
   const [mode, setMode] = useState<AuthModalInitialMode>(initialMode);
@@ -104,44 +94,10 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [emailLinkValidated, setEmailLinkValidated] = useState<boolean>(false);
   const [verificationCode, setVerificationCode] = useState<string>('');
   const [forgotResetEmailSent, setForgotResetEmailSent] = useState<boolean>(false);
-  const [needsEmailSetupGuide, setNeedsEmailSetupGuide] = useState<boolean>(false);
-  const [showFirebaseConsoleGuide, setShowFirebaseConsoleGuide] = useState<boolean>(false);
-
-  // First-run initial password setup (only displayed if core accounts have no password hash yet)
-  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapAuthStatus | null>(null);
-  const [showBootstrapForm, setShowBootstrapForm] = useState<boolean>(false);
-  const [bootstrapEmail, setBootstrapEmail] = useState<string>('');
-  const [bootstrapPassword, setBootstrapPassword] = useState<string>('');
-  const [bootstrapConfirmPassword, setBootstrapConfirmPassword] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-
-  // Check first-run core account setup status when modal opens
-  useEffect(() => {
-    if (!isOpen) return;
-    let cancelled = false;
-    void getServerAuthBootstrapStatus().then((status) => {
-      if (cancelled) return;
-      setBootstrapStatus(status);
-      if (status.needsBootstrap && status.unclaimedEmails.length > 0) {
-        setShowBootstrapForm(true);
-        if (!bootstrapEmail || !status.unclaimedEmails.some((u) => u.email === bootstrapEmail)) {
-          const preferred =
-            status.unclaimedEmails.find((u) => u.accessTier === 'developer') ||
-            status.unclaimedEmails.find((u) => u.accessTier === 'admin') ||
-            status.unclaimedEmails[0];
-          setBootstrapEmail(preferred.email);
-        }
-      } else {
-        setShowBootstrapForm(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen]);
 
   // Synchronize modal mode & verify incoming email action links
   useEffect(() => {
@@ -155,7 +111,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     setShowConfirmPassword(false);
     setVerificationCode('');
     setForgotResetEmailSent(false);
-    setNeedsEmailSetupGuide(false);
 
     if (pendingEmailAction) {
       if (pendingEmailAction.type === 'complete_registration') {
@@ -249,21 +204,17 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     }
 
     setMode(initialMode);
+    setFullName('');
     setEmail('');
     setActiveServerToken(undefined);
     setActiveFirebaseEmailLinkUrl(undefined);
     setActiveFirebaseOobCode(undefined);
     setEmailLinkValidated(false);
-    const cookieInfo = getRegisteredUserCookieInfo();
-    if (cookieInfo.displayName && !fullName) {
-      setFullName(cookieInfo.displayName);
-    }
   }, [isOpen, initialMode, pendingEmailAction]);
 
   if (!isOpen) return null;
 
   const cookieInfo = getRegisteredUserCookieInfo();
-  const localHint = getKnownRegisteredUserLocalHint();
   const isActuallySignedIn = Boolean(
     currentUser &&
       currentUser.uid !== DEFAULT_FREE_USER_UID &&
@@ -280,7 +231,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     e.preventDefault();
     setErrorMessage(null);
     setInfoMessage(null);
-    setNeedsEmailSetupGuide(false);
 
     const cleanEmail = email.trim().toLowerCase();
     if (!isValidEmailAddress(cleanEmail)) {
@@ -303,10 +253,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       const result = await requestNewClientRegistrationEmail(cleanEmail, fullName.trim(), true);
       markRegisteredAndAcceptedTerms();
       setEmail(result.email);
-      setNeedsEmailSetupGuide(result.needsEmailProviderSetup);
-      if (result.needsEmailProviderSetup) {
-        setShowFirebaseConsoleGuide(true);
-      }
       setMode('verify_email');
       setInfoMessage(result.message);
       if (onRegisteredPendingConfirmation) {
@@ -331,7 +277,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         fullName.trim() || email.split('@')[0] || 'Collett PT Member',
         true
       );
-      setNeedsEmailSetupGuide(result.needsEmailProviderSetup);
       setVerificationCode('');
       setInfoMessage(result.message);
     } catch (err) {
@@ -503,16 +448,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       const msg =
         err instanceof Error ? err.message : 'Sign-in failed. Please check your email and password.';
       setErrorMessage(msg);
-      if (msg.toLowerCase().includes('first-run') || msg.toLowerCase().includes('no password has been set')) {
-        setBootstrapEmail(cleanEmail);
-        if (password.length >= MIN_AUTH_PASSWORD_LENGTH) {
-          setBootstrapPassword(password);
-        }
-        setShowBootstrapForm(true);
-        void getServerAuthBootstrapStatus().then((status) => {
-          setBootstrapStatus(status);
-        });
-      }
     } finally {
       setIsSubmitting(false);
     }
@@ -523,7 +458,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     e.preventDefault();
     setErrorMessage(null);
     setInfoMessage(null);
-    setNeedsEmailSetupGuide(false);
 
     const cleanEmail = email.trim().toLowerCase();
     if (!isValidEmailAddress(cleanEmail)) {
@@ -534,10 +468,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     setIsSubmitting(true);
     try {
       const result = await requestForgotPasswordEmail(cleanEmail);
-      setNeedsEmailSetupGuide(result.needsEmailProviderSetup);
-      if (result.needsEmailProviderSetup) {
-        setShowFirebaseConsoleGuide(true);
-      }
       setForgotResetEmailSent(true);
       setVerificationCode('');
       setInfoMessage(result.message);
@@ -623,49 +553,11 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       if (res.email) setEmail(res.email);
       setMode('signin');
       setInfoMessage(res.message);
-      void getServerAuthBootstrapStatus().then((status) => setBootstrapStatus(status));
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
           : 'Could not reset password. Your reset link may have expired.'
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // First-run initial password claim for unclaimed core accounts
-  const handleBootstrapClaimSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    setInfoMessage(null);
-
-    if (bootstrapPassword.length < MIN_AUTH_PASSWORD_LENGTH) {
-      setErrorMessage(`Password must be at least ${MIN_AUTH_PASSWORD_LENGTH} characters long.`);
-      return;
-    }
-    if (bootstrapPassword !== bootstrapConfirmPassword) {
-      setErrorMessage('Passwords do not match. Please enter your password twice accurately.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      const res = await claimInitialCoreAccountPassword(
-        bootstrapEmail,
-        bootstrapPassword,
-        bootstrapConfirmPassword
-      );
-      setShowBootstrapForm(false);
-      setBootstrapPassword('');
-      setBootstrapConfirmPassword('');
-      void getServerAuthBootstrapStatus().then((status) => setBootstrapStatus(status));
-      onAuthSuccess(res.user, res.message, res.accessTier);
-      onClose();
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to save initial account password.'
       );
     } finally {
       setIsSubmitting(false);
@@ -757,6 +649,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('register');
+                setFullName('');
                 setErrorMessage(null);
                 setInfoMessage(null);
               }}
@@ -955,86 +848,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                 </button>
               </div>
 
-              {/* First-Run Initial Password Setup for unclaimed core accounts */}
-              {bootstrapStatus?.needsBootstrap && bootstrapStatus.unclaimedEmails.length > 0 && (
-                <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-indigo-700 shrink-0" />
-                      <span>First-Run Account Password Setup</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowBootstrapForm((prev) => !prev)}
-                      className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
-                    >
-                      {showBootstrapForm ? 'Hide Setup' : 'Set Initial Password'}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-indigo-900 leading-relaxed">
-                    One or more core accounts do not have a password saved yet. Claim an initial
-                    password once below (or configure initial passwords in Settings &rarr; Secrets).
-                    Once saved, this setup locks permanently for that account.
-                  </p>
-                  {showBootstrapForm && (
-                    <form onSubmit={handleBootstrapClaimSubmit} className="space-y-3 pt-1">
-                      <div>
-                        <label className="block text-xs font-semibold text-indigo-950 mb-1">
-                          Account Email Address
-                        </label>
-                        <select
-                          value={bootstrapEmail}
-                          onChange={(e) => setBootstrapEmail(e.target.value)}
-                          className="w-full px-3 py-2 text-xs bg-white border border-indigo-300 rounded-lg focus:outline-none focus:border-indigo-900"
-                        >
-                          {bootstrapStatus.unclaimedEmails.map((item) => (
-                            <option key={item.email} value={item.email}>
-                              {item.email} ({item.accessTier})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-indigo-950 mb-1">
-                            New Password (min {MIN_AUTH_PASSWORD_LENGTH} chars)
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            minLength={MIN_AUTH_PASSWORD_LENGTH}
-                            value={bootstrapPassword}
-                            onChange={(e) => setBootstrapPassword(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3 py-2 text-xs bg-white border border-indigo-300 rounded-lg focus:outline-none focus:border-indigo-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-indigo-950 mb-1">
-                            Confirm Password
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            minLength={MIN_AUTH_PASSWORD_LENGTH}
-                            value={bootstrapConfirmPassword}
-                            onChange={(e) => setBootstrapConfirmPassword(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3 py-2 text-xs bg-white border border-indigo-300 rounded-lg focus:outline-none focus:border-indigo-900"
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={isSubmitting}
-                        className="w-full py-2.5 px-4 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
-                      >
-                        {isSubmitting ? 'Saving Password...' : 'Save Initial Password & Sign In'}
-                      </button>
-                    </form>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
@@ -1066,6 +879,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                 <input
                   id="register-fullname"
                   type="text"
+                  autoComplete="off"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -1153,12 +967,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                   the email, OR enter the <strong>6-digit verification code</strong> from the email
                   below to set your password right here.
                 </p>
-                {needsEmailSetupGuide && (
-                  <p className="text-[11px] text-rose-800 font-medium leading-relaxed">
-                    Automated email delivery is not active yet. Expand the Admin Setup Guide below
-                    to connect your Gmail account in 1 click.
-                  </p>
-                )}
               </div>
 
               <form
@@ -1557,116 +1365,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
               </button>
             </form>
           )}
-
-          {/* Cookie Recognition Status & Admin Email Setup Guide */}
-          <div className="pt-4 border-t border-slate-200 space-y-3">
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                  <Cookie className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span>
-                    Registered User Cookie:{' '}
-                    {isRecognisedByCookie ? (
-                      <span className="text-emerald-700">
-                        Active ({cookieInfo.email || 'Recognised'})
-                      </span>
-                    ) : (
-                      <span className="text-amber-700">Not Set / Cookies Cleared</span>
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                {isRecognisedByCookie ? (
-                  <>
-                    Because this browser has a valid registered-user cookie, the{' '}
-                    <strong className="text-slate-900">
-                      &ldquo;Book Free Consultation&rdquo;
-                    </strong>{' '}
-                    button and section are hidden even when you are signed out. Clearing your
-                    cookies immediately restores them.
-                  </>
-                ) : localHint.probablyRegistered ? (
-                  <>
-                    Your browser cookies were cleared. The{' '}
-                    <strong className="text-slate-900">
-                      &ldquo;Book Free Consultation&rdquo;
-                    </strong>{' '}
-                    button and section are currently visible.
-                  </>
-                ) : (
-                  <>
-                    New visitor (no registration cookie detected). The{' '}
-                    <strong className="text-slate-900">
-                      &ldquo;Book Free Consultation&rdquo;
-                    </strong>{' '}
-                    button and section are currently visible.
-                  </>
-                )}
-              </p>
-            </div>
-
-            {/* Expandable Firebase Console & System Email Setup Guide */}
-            <div className="text-xs">
-              <button
-                type="button"
-                onClick={() => setShowFirebaseConsoleGuide((prev) => !prev)}
-                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline cursor-pointer inline-flex items-center gap-1"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-slate-500" />
-                <span>
-                  {showFirebaseConsoleGuide
-                    ? 'Hide Email Auth & System Email Setup Guide'
-                    : 'Admin Guide: Enabling Email/Password & System Emails'}
-                </span>
-              </button>
-
-              {showFirebaseConsoleGuide && (
-                <div className="mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-2">
-                  <p className="font-semibold text-slate-800">
-                    Option 1 (Fastest — Use Your Google Synced Account in the Admin Panel):
-                  </p>
-                  <ol className="list-decimal pl-4 space-y-1">
-                    <li>
-                      Open the <strong>Admin Panel &rarr; Gmail Inbox &amp; Sent Messages</strong>{' '}
-                      section and click <strong>Sign in with Google (jsc.pt.performance@gmail.com)</strong>.
-                    </li>
-                    <li>
-                      Click <strong>Activate Registration Emails</strong> and confirm. New user
-                      registration &amp; password-setup links will immediately send from{' '}
-                      <strong>jsc.pt.performance@gmail.com</strong> (or your synced Google account).
-                    </li>
-                  </ol>
-                  <p className="font-semibold text-slate-800 pt-1">
-                    Option 2 (Permanent 24/7 Delivery from jsc.pt.performance@gmail.com):
-                  </p>
-                  <ol className="list-decimal pl-4 space-y-1">
-                    <li>
-                      Open{' '}
-                      <a
-                        href="https://myaccount.google.com/apppasswords"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-rose-700 underline"
-                      >
-                        Google App Passwords
-                      </a>{' '}
-                      while signed into <strong>jsc.pt.performance@gmail.com</strong> (enable 2-Step
-                      Verification first if prompted), create an App Password named{' '}
-                      <strong>Collett PT</strong>, and copy the 16-letter code.
-                    </li>
-                    <li>
-                      In AI Studio <strong>Settings &rarr; Secrets</strong>, add{' '}
-                      <code className="font-mono">GMAIL_APP_PASSWORD</code> with that 16-letter code
-                      (<code className="font-mono">GMAIL_USER</code> defaults to{' '}
-                      <strong>jsc.pt.performance@gmail.com</strong> automatically).
-                    </li>
-                  </ol>
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       </div>
     </div>
