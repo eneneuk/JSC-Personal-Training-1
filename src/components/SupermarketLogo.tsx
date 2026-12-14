@@ -169,6 +169,127 @@ export const SupermarketLogo: React.FC<SupermarketLogoProps> = ({
     );
   }
 
+  // Woolworths (AU / NZ)
+  if (key.includes('woolworth')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#125430] border border-[#178841] flex flex-col items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Woolworths logo"
+      >
+        <span className="font-black text-[#95D600] leading-none text-[13px]">W</span>
+        <span className="font-bold text-white leading-none text-[7px] tracking-tight mt-0.5 truncate max-w-full">
+          Woolworths
+        </span>
+      </div>
+    );
+  }
+
+  // Coles (AU)
+  if (key.includes('coles')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#E01A22] border border-[#B51218] flex items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Coles logo"
+      >
+        <span className="font-black tracking-tight text-white leading-none text-[13px]">
+          coles
+        </span>
+      </div>
+    );
+  }
+
+  // Harris Farm Markets (Sydney / NSW)
+  if (key.includes('harris farm')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#1E4620] border border-[#2D6A31] flex flex-col items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Harris Farm Markets logo"
+      >
+        <span className="font-black text-[#B7E15A] leading-none text-[8px] uppercase tracking-wider">
+          Harris
+        </span>
+        <span className="font-bold text-white leading-none text-[8px] mt-0.5">Farm</span>
+      </div>
+    );
+  }
+
+  // IGA
+  if (key === 'iga' || key.startsWith('iga ')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#D31125] border border-[#9E0B1A] flex items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="IGA logo"
+      >
+        <span className="font-black tracking-widest text-white leading-none text-[13px]">IGA</span>
+      </div>
+    );
+  }
+
+  // PAK'nSAVE (NZ)
+  if (key.includes('pak') && key.includes('save')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#FFD100] border border-[#D4AD00] flex items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="PAK'nSAVE logo"
+      >
+        <span className="font-black tracking-tight text-slate-950 leading-none text-[8.5px]">
+          PAK&apos;nSAVE
+        </span>
+      </div>
+    );
+  }
+
+  // Trader Joe's (US)
+  if (key.includes('trader joe')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#B81D24] border border-[#8E151A] flex flex-col items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Trader Joe's logo"
+      >
+        <span className="font-extrabold text-amber-100 leading-none text-[8px]">TRADER</span>
+        <span className="font-black text-white leading-none text-[9px]">JOE&apos;S</span>
+      </div>
+    );
+  }
+
+  // Whole Foods Market (US)
+  if (key.includes('whole foods')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#00674B] border border-[#004D38] flex flex-col items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Whole Foods Market logo"
+      >
+        <span className="font-black text-white leading-none text-[8px] tracking-wider">WHOLE</span>
+        <span className="font-bold text-emerald-200 leading-none text-[8px]">FOODS</span>
+      </div>
+    );
+  }
+
+  // Walmart (US / CA)
+  if (key.includes('walmart')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#0071CE] border border-[#0058A3] flex flex-col items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Walmart logo"
+      >
+        <span className="font-black text-[#FFC220] leading-none text-[11px]">✶</span>
+        <span className="font-bold text-white leading-none text-[8.5px]">Walmart</span>
+      </div>
+    );
+  }
+
+  // Kroger / Ralphs (US)
+  if (key.includes('kroger') || key.includes('ralphs')) {
+    return (
+      <div
+        className={`${dims} shrink-0 rounded-lg bg-[#0E4A97] border border-[#0A3773] flex items-center justify-center px-1 shadow-xs select-none`}
+        aria-label="Kroger logo"
+      >
+        <span className="font-black italic text-white leading-none text-[10px]">Kroger</span>
+      </div>
+    );
+  }
+
   // Generic supermarket badge fallback
   const initials = storeName
     .split(/\s+/)

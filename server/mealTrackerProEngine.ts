@@ -24,6 +24,18 @@ import {
   resolveQuotaPlanTier,
   resolveQuotaUserKey,
 } from './fairUsageQuota';
+import {
+  MEAT_QUALITY_LABELS,
+  MEAT_QUALITY_MULTIPLIER,
+  applyMeatCutQualityPrefix,
+  formatMoneyText,
+  localizeNonMeatIngredientName,
+  localizeTitleAndCopy,
+  normaliseMeatQualityTier,
+  resolveMealPlannerLocation,
+  type MeatQualityTier,
+  type ResolvedLocationProfile,
+} from './mealPlannerLocalization';
 
 interface CuisinePref {
   styleId: string;
@@ -46,6 +58,13 @@ interface QuestionnairePayload {
   dislikedIngredients?: string;
   cuisinePreferences?: Array<CuisinePref | string>;
   meatPreferences?: MeatPref[];
+  meatQualityTier?: MeatQualityTier | string;
+  plannerLocation?: {
+    latitude?: number;
+    longitude?: number;
+    locationQuery?: string;
+    countryCode?: string;
+  };
   householdAdults?: number;
 }
 
@@ -225,7 +244,9 @@ async function generateJsonWithModelFallback(
       modelsToTry.push({ model: 'gemini-3.5-flash-lite', useThinking: false });
     }
   }
-  modelsToTry.push({ model: 'gemini-2.5-flash', useThinking: false });
+  if (modelsToTry.length === 0) {
+    modelsToTry.push({ model: 'gemini-3.5-flash-lite', useThinking: false });
+  }
 
   for (const candidate of modelsToTry) {
     try {
@@ -259,30 +280,6 @@ async function generateJsonWithModelFallback(
   return null;
 }
 
-async function resolveUkAreaDistrict(query: string): Promise<string | null> {
-  const cleaned = query.trim();
-  if (!cleaned) return null;
-  try {
-    const res = await withAiTimeout(
-      fetch(`https://api.postcodes.io/postcodes?q=${encodeURIComponent(cleaned)}&limit=1`),
-      2200
-    );
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      result?: Array<{ admin_district?: string; parish?: string; postcode?: string }>;
-    };
-    const hit = json?.result?.[0];
-    if (hit?.admin_district) {
-      return hit.parish && hit.parish !== hit.admin_district
-        ? `${hit.parish}, ${hit.admin_district}`
-        : hit.admin_district;
-    }
-  } catch {
-    // Ignore optional postcode lookup failure
-  }
-  return null;
-}
-
 interface NormalisedQuestionnaire {
   fitnessGoal: FitnessGoalId;
   dietaryType: DietaryType;
@@ -294,6 +291,13 @@ interface NormalisedQuestionnaire {
   customExclusionsText: string;
   cuisinePreferences: CuisinePref[];
   meatPreferences: MeatPref[];
+  meatQualityTier: MeatQualityTier;
+  plannerLocationInput?: {
+    latitude?: number;
+    longitude?: number;
+    locationQuery?: string;
+    countryCodeHint?: string;
+  };
   householdAdults: number;
 }
 
@@ -393,6 +397,15 @@ function normaliseQuestionnaire(raw: QuestionnairePayload): NormalisedQuestionna
         : defaultSafeMeats.length > 0
           ? defaultSafeMeats
           : [{ meatId: 'chicken_breast', label: 'Chicken Breast Fillets', level: 'primary' }],
+    meatQualityTier: normaliseMeatQualityTier(raw.meatQualityTier),
+    plannerLocationInput: raw.plannerLocation
+      ? {
+          latitude: raw.plannerLocation.latitude,
+          longitude: raw.plannerLocation.longitude,
+          locationQuery: raw.plannerLocation.locationQuery,
+          countryCodeHint: raw.plannerLocation.countryCode,
+        }
+      : undefined,
     householdAdults: Math.min(6, Math.max(1, Math.round(Number(raw.householdAdults) || 1))),
   };
 }
@@ -723,6 +736,7 @@ function adaptTemplateForAllergiesAndPrefs(
     useVegetarianCheeseVariant?: boolean;
     shellfishVariantIndex?: number;
     perAdultWeeklyGbp?: number;
+    loc?: ResolvedLocationProfile;
   }
 ): {
   recipe: {
@@ -760,7 +774,12 @@ function adaptTemplateForAllergiesAndPrefs(
     useVegetarianCheeseVariant = false,
     shellfishVariantIndex = 0,
     perAdultWeeklyGbp,
+    loc,
   } = options;
+  const meatQualityTier = q.meatQualityTier;
+  const meatMult = q.dietaryType === 'meat_eater' ? MEAT_QUALITY_MULTIPLIER[meatQualityTier] : 1.0;
+  const fx = loc?.fxPerGbp ?? 1.0;
+  const countryCode = loc?.countryCode || 'GB';
 
   const allExclusionsLower = [
     ...q.allergies,
@@ -915,14 +934,24 @@ function adaptTemplateForAllergiesAndPrefs(
             .replace(/until cooked through/gi, `until the ${targetNoun} is just cooked through`)
         );
       }
-      primaryProtein = resolvedTargetMeat.ingredientName;
+      const localisedCutName = applyMeatCutQualityPrefix(
+        resolvedTargetMeat.ingredientName,
+        meatQualityTier,
+        countryCode
+      );
+      primaryProtein = localisedCutName;
       copy = {
         ...copy,
-        name: resolvedTargetMeat.ingredientName,
+        name: localisedCutName,
         packSizeLabel: resolvedTargetMeat.packSizeLabel,
-        packPriceGbp: resolvedTargetMeat.packPriceGbp,
+        packPriceGbp: roundMoney(resolvedTargetMeat.packPriceGbp * meatMult),
         packGramsOrMl: resolvedTargetMeat.packGramsOrMl,
-        estimatedPortionCostGbp: resolvedTargetMeat.costPer165g,
+        estimatedPortionCostGbp: roundMoney(resolvedTargetMeat.costPer165g * meatMult),
+      };
+    } else if (copy.category !== 'Proteins & Meat') {
+      copy = {
+        ...copy,
+        name: localizeNonMeatIngredientName(copy.name, countryCode),
       };
     }
 
@@ -1117,15 +1146,23 @@ function adaptTemplateForAllergiesAndPrefs(
 
   const finalIngredients: RecipeIngredientDef[] = goalShapedIngredients.map((item) => {
     if (item.category === 'Herbs & Spices') {
-      return item;
+      return {
+        ...item,
+        packPriceGbp: roundMoney(item.packPriceGbp * fx),
+        estimatedPortionCostGbp: roundMoney(item.estimatedPortionCostGbp * fx),
+      };
     }
     const scaledGrams = Math.max(12, Math.round(item.gramsOrMl * exactCalorieScale));
     const unitSuffix = item.quantityLabel.includes('ml') ? 'ml' : 'g';
-    const scaledCost = Math.max(0.05, roundMoney(item.estimatedPortionCostGbp * exactCalorieScale));
+    const scaledCost = Math.max(
+      roundMoney(0.05 * fx),
+      roundMoney(item.estimatedPortionCostGbp * exactCalorieScale * fx)
+    );
     return {
       ...item,
       gramsOrMl: scaledGrams,
       quantityLabel: `${scaledGrams}${unitSuffix}`,
+      packPriceGbp: roundMoney(item.packPriceGbp * fx),
       estimatedPortionCostGbp: scaledCost,
     };
   });
@@ -1155,8 +1192,26 @@ function adaptTemplateForAllergiesAndPrefs(
     estimatedPortionCostGbp: i.estimatedPortionCostGbp,
   }));
 
+  const finalTitle = loc ? localizeTitleAndCopy(title, loc, meatQualityTier) : title;
+  const finalBatchNote = loc
+    ? localizeTitleAndCopy(
+        `${goalMult.goalLabel} portion (${finalCalories} kcal) · ${template.servingsBatchNote}`,
+        loc,
+        meatQualityTier
+      )
+    : `${goalMult.goalLabel} portion (${finalCalories} kcal) · ${template.servingsBatchNote}`;
+  const finalHydrationNote = loc
+    ? localizeTitleAndCopy(template.hydrationPairingNote, loc, meatQualityTier)
+    : template.hydrationPairingNote;
+  const finalSavingTip = loc
+    ? localizeTitleAndCopy(template.moneySavingTip, loc, meatQualityTier)
+    : template.moneySavingTip;
+  const finalSteps = loc
+    ? cookingSteps.map((s) => localizeTitleAndCopy(s, loc, meatQualityTier))
+    : cookingSteps;
+
   const cachedDishImageUrl = resolveCachedDishImageUrl({
-    title,
+    title: finalTitle,
     cuisineStyle: template.cuisineLabel,
     primaryProtein,
     ingredients: recipeIngredientsList,
@@ -1166,22 +1221,22 @@ function adaptTemplateForAllergiesAndPrefs(
     recipe: {
       id: `${template.id}_${overrideMeatId || 'diet'}_${carbVariant}`,
       slot: template.slot,
-      title,
+      title: finalTitle,
       cuisineStyle: template.cuisineLabel,
       primaryProtein,
       prepMinutes: template.prepMinutes,
       cookMinutes: template.cookMinutes,
-      servingsBatchNote: `${goalMult.goalLabel} portion (${finalCalories} kcal) · ${template.servingsBatchNote}`,
+      servingsBatchNote: finalBatchNote,
       estimatedCostPerServingGbp: totalCost,
       caloriesKcal: finalCalories,
       proteinGrams: finalProtein,
       carbsGrams: finalCarbs,
       fatGrams: finalFat,
       fibreGrams: finalFibre,
-      hydrationPairingNote: template.hydrationPairingNote,
-      moneySavingTip: template.moneySavingTip,
+      hydrationPairingNote: finalHydrationNote,
+      moneySavingTip: finalSavingTip,
       ingredients: recipeIngredientsList,
-      cookingMethodSteps: cookingSteps,
+      cookingMethodSteps: finalSteps,
       ...(cachedDishImageUrl ? { dishImageUrl: cachedDishImageUrl } : {}),
     },
     rawPackMeta: finalIngredients,
@@ -1247,10 +1302,59 @@ function allocateWeightedQuotas<T extends { id: string; weight: number }>(
   return sequence;
 }
 
+function extractClientIpFingerprint(req: Request): string {
+  const cfIp = req.headers['cf-connecting-ip'];
+  const xff = req.headers['x-forwarded-for'];
+  const xReal = req.headers['x-real-ip'];
+  let rawIp = '';
+  if (typeof cfIp === 'string' && cfIp.trim()) {
+    rawIp = cfIp.trim();
+  } else if (typeof xff === 'string' && xff.trim()) {
+    rawIp = xff.split(',')[0]?.trim() || '';
+  } else if (Array.isArray(xff) && xff[0]) {
+    rawIp = String(xff[0]).split(',')[0]?.trim() || '';
+  } else if (typeof xReal === 'string' && xReal.trim()) {
+    rawIp = xReal.trim();
+  } else {
+    rawIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  }
+  const normalizedIp = rawIp.replace(/^::ffff:/i, '').trim().toLowerCase() || 'unknown';
+  return crypto
+    .createHash('sha256')
+    .update(`jsc-meal-planner-ip-v1:${normalizedIp}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
 export function registerMealTrackerProRoutes(
   app: Express,
   getAiClient: () => GoogleGenAI | null
 ): void {
+  // =========================================================================
+  // 0. RESOLVE USER LOCATION & IP FINGERPRINT EXCLUSIVELY FOR THIS SCHEDULE
+  // =========================================================================
+  app.get('/api/meal-tracker-pro/client-ip-fingerprint', (req: Request, res: Response) => {
+    res.status(200).json({ ipHash: extractClientIpFingerprint(req) });
+  });
+
+  app.post('/api/meal-tracker-pro/resolve-location', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        latitude?: number;
+        longitude?: number;
+        locationQuery?: string;
+        countryCodeHint?: string;
+      };
+      const resolved = await resolveMealPlannerLocation(body);
+      res.status(200).json({
+        location: resolved,
+        ipHash: extractClientIpFingerprint(req),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to resolve meal planner location right now.' });
+    }
+  });
+
   // =========================================================================
   // 1. STAGE 1: INTERPRET QUESTIONNAIRE + HYDRATION + SUGGEST WEEKLY BUDGET
   // =========================================================================
@@ -1268,15 +1372,19 @@ export function registerMealTrackerProRoutes(
     }
 
     const q = normaliseQuestionnaire((req.body || {}) as QuestionnairePayload);
+    const loc = await resolveMealPlannerLocation(q.plannerLocationInput);
     const targets = computeTargetsFromQuestionnaire(q);
 
     const adults = q.householdAdults;
     const dietMultiplier =
       q.dietaryType === 'vegan' ? 0.88 : q.dietaryType === 'vegetarian' ? 0.92 : 1.0;
+    const meatMult =
+      q.dietaryType === 'meat_eater' ? MEAT_QUALITY_MULTIPLIER[q.meatQualityTier] : 1.0;
+    const meatBudgetFactor = q.dietaryType === 'meat_eater' ? 0.58 + 0.42 * meatMult : 1.0;
 
-    const saverWeekly = Math.round(36 * adults * dietMultiplier);
-    const balancedWeekly = Math.round(49 * adults * dietMultiplier);
-    const premiumWeekly = Math.round(66 * adults * dietMultiplier);
+    const saverWeekly = Math.round(36 * adults * dietMultiplier * meatBudgetFactor * loc.fxPerGbp);
+    const balancedWeekly = Math.round(49 * adults * dietMultiplier * meatBudgetFactor * loc.fxPerGbp);
+    const premiumWeekly = Math.round(66 * adults * dietMultiplier * meatBudgetFactor * loc.fxPerGbp);
 
     const highStyles = q.cuisinePreferences
       .filter((c) => c.level === 'high')
@@ -1294,12 +1402,15 @@ export function registerMealTrackerProRoutes(
 
     const meatStrategySummary =
       q.dietaryType === 'meat_eater'
-        ? `Lunches and dinners anchored around ${q.meatPreferences
+        ? `Lunches and dinners anchored around ${MEAT_QUALITY_LABELS[q.meatQualityTier]} cuts (${q.meatPreferences
             .map((m) => `${m.label} (${m.level})`)
-            .join(', ')}, cross-using whole packs across distinct dishes to minimise food waste.`
+            .join(', ')}) calibrated for supermarkets in ${loc.displayLabel} (${loc.supermarkets
+            .map((s) => s.storeName)
+            .slice(0, 4)
+            .join(', ')}), cross-using whole packs across distinct dishes to minimise food waste.`
         : q.dietaryType === 'vegetarian'
-          ? '100% Vegetarian rotation across free-range eggs, 0% Greek yoghurt, reduced-fat grill cheese/paneer, chickpeas, red lentils & beans.'
-          : '100% Plant-Based Vegan rotation combining extra-firm tofu, split red lentils, black beans, cannellini beans, chickpeas & seeds.';
+          ? `100% Vegetarian rotation tailored to ${loc.displayLabel} grocers across free-range eggs, high-protein natural yoghurt, reduced-fat grill cheese/paneer, chickpeas, red lentils & beans.`
+          : `100% Plant-Based Vegan rotation tailored to ${loc.displayLabel} grocers combining extra-firm tofu, split red lentils, black beans, cannellini beans, chickpeas & seeds.`;
 
     const allExclusions = [
       ...q.allergies,
@@ -1320,12 +1431,12 @@ export function registerMealTrackerProRoutes(
                 : 'Balanced Whole-Food Energy'
       } · ${
         q.dietaryType === 'meat_eater'
-          ? 'Custom Meat & Fish'
+          ? `Custom Meat & Fish (${MEAT_QUALITY_LABELS[q.meatQualityTier]})`
           : q.dietaryType === 'vegetarian'
             ? 'Vegetarian'
             : '100% Vegan'
       } · ${targets.caloriesKcal} kcal/day`,
-      aiSummaryParagraph: `Calibrated for your ${q.fitnessGoal.replace('_', ' ')} goal, ${q.bodyWeightKg}kg weight, ${q.trainingDaysPerWeek} weekly sessions, and ${q.dietaryType.replace('_', ' ')} profile at ${targets.caloriesKcal} kcal and ${targets.proteinGrams}g protein per day, paired with a ${targets.waterLitres.toFixed(1)}L daily hydration target. Every breakfast, lunch, dinner, and snack in your week will be a different recipe tailored to your preferred cuisines while cross-using fresh packs to minimise food waste.`,
+      aiSummaryParagraph: `Calibrated for your ${q.fitnessGoal.replace('_', ' ')} goal, ${q.bodyWeightKg}kg weight, ${q.trainingDaysPerWeek} weekly sessions, and ${q.dietaryType.replace('_', ' ')} profile at ${targets.caloriesKcal} kcal and ${targets.proteinGrams}g protein per day, paired with a ${targets.waterLitres.toFixed(1)}L daily hydration target. Local grocery assumptions and stocked produce are tailored for ${loc.displayLabel} (${loc.currencyCode}) across ${loc.supermarkets.map((s) => s.storeName).slice(0, 4).join(', ')}.`,
       dailyTargets: targets,
       hydrationGuidance: {
         headline: `Target ${targets.waterLitres.toFixed(1)} Litres (${targets.waterGlasses250ml} × 250ml glasses) of water every single day`,
@@ -1333,7 +1444,7 @@ export function registerMealTrackerProRoutes(
         scheduleTips: [
           '07:30 Morning Kickstart: Drink 500ml water immediately on waking before tea/coffee to rehydrate overnight fluid loss.',
           'Pre-Meal Satiety Rule: Drink 400–500ml water 15 minutes before Lunch and Dinner to boost digestion and curb cravings.',
-          `Training Window (${q.trainingDaysPerWeek} days/wk): Sip an extra 500–750ml water across your studio or run session.`,
+          `Training Window (${q.trainingDaysPerWeek} days/wk): Sip an extra 500–750ml water across your training session.`,
           'Evening Taper: Complete your final glass 60–90 minutes before bed so sleep quality stays uninterrupted.',
         ],
       },
@@ -1341,11 +1452,11 @@ export function registerMealTrackerProRoutes(
         allExclusions.length > 0
           ? [
               `Strictly excluding & substituting safe alternatives for: ${allExclusions.join(', ')}.`,
-              '28 distinct weekly meals share core supermarket packs so zero half-bags go to waste.',
+              ...loc.produceAssumptions,
             ]
           : [
               'No specific food allergies flagged — full whole-food variety enabled.',
-              '28 distinct weekly meals share core supermarket packs so zero half-bags go to waste.',
+              ...loc.produceAssumptions,
             ],
       cuisineMixSummary,
       meatStrategySummary,
@@ -1355,24 +1466,31 @@ export function registerMealTrackerProRoutes(
           label: 'Smart Value Saver',
           weeklyGbp: saverWeekly,
           fourteenDayGbp: saverWeekly * 2,
-          description: 'Value bulk packs, frozen berries/fillets & zero-waste pack cross-utilisation across varied meals',
+          description: `Value bulk packs & zero-waste pack cross-utilisation across ${loc.supermarkets[0]?.storeName || 'local discount'} & regional grocers`,
         },
         {
           id: 'balanced' as const,
           label: 'Balanced Variety (Recommended)',
           weeklyGbp: balancedWeekly,
           fourteenDayGbp: balancedWeekly * 2,
-          description: 'Full weekly recipe variety across your chosen cuts & favourite cuisines with zero food waste',
+          description: `Full weekly recipe variety in ${loc.currencyCode} (${loc.currencySymbol}) tailored to your ${MEAT_QUALITY_LABELS[q.meatQualityTier]} cut tier`,
         },
         {
           id: 'premium' as const,
           label: 'Prime Cuts & Extra Variety',
           weeklyGbp: premiumWeekly,
           fourteenDayGbp: premiumWeekly * 2,
-          description: 'Higher frequency of prime steaks, lamb & fish fillets across 28 unique weekly dishes',
+          description: `Higher frequency of ${MEAT_QUALITY_LABELS[q.meatQualityTier]} proteins & specialty local market produce`,
         },
       ],
       recommendedWeeklyBudgetGbp: balancedWeekly,
+      currencyCode: loc.currencyCode,
+      currencySymbol: loc.currencySymbol,
+      fxPerGbp: loc.fxPerGbp,
+      locationLabel: loc.displayLabel,
+      countryCode: loc.countryCode,
+      meatQualityTier: q.meatQualityTier,
+      localSupermarketAssumptions: loc.produceAssumptions,
       usedLiveAi: false,
     };
 
@@ -1383,17 +1501,19 @@ export function registerMealTrackerProRoutes(
     }
 
     try {
-      const prompt = `You are the Senior Performance Nutritionist for JSC PT & Performance in Rushden, UK.
-Interpret this client's AI Meal Planner questionnaire before they confirm their weekly food budget (£) for the next 14 days:
+      const prompt = `You are the Senior Performance Nutritionist for JSC PT & Performance.
+Interpret this client's AI Meal Planner questionnaire before they confirm their weekly food budget in ${loc.currencyCode} (${loc.currencySymbol}) for the next 14 days:
+- Client Local Supermarket Area (for this schedule only): ${loc.displayLabel} (Local chains: ${loc.localStoreSearchContextHint})
 - Fitness Goal: ${q.fitnessGoal}
 - Diet Type: ${q.dietaryType}
+- Selected Meat Cut Quality Tier: ${q.dietaryType === 'meat_eater' ? MEAT_QUALITY_LABELS[q.meatQualityTier] : 'N/A (Meat-Free)'}
 - Weight: ${q.bodyWeightKg}kg | Training Days/Week: ${q.trainingDaysPerWeek} | Household Adults: ${q.householdAdults}
 - Daily Calorie & Macro Targets: ${targets.caloriesKcal} kcal, ${targets.proteinGrams}g protein, ${targets.carbsGrams}g carbs, ${targets.fatGrams}g fat, ${targets.waterLitres}L daily water target
 - Allergies & Avoided Foods: ${allExclusions.join(', ') || 'None'}
 - Preferred Food Styles (with priority): ${q.cuisinePreferences.map((c) => `${c.label}:${c.level}`).join(', ')}
 - Meat & Fish Preferences: ${q.dietaryType === 'meat_eater' ? q.meatPreferences.map((m) => `${m.label}:${m.level}`).join(', ') : 'N/A (Meat-Free)'}
 
-Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how every meal across the week will be varied to match their ${q.cuisinePreferences.map((c) => c.label).join(', ')} preferences and ${targets.caloriesKcal} kcal target while sharing fresh ingredients to minimise food waste, and why ${targets.waterLitres}L water accelerates their goal.`;
+Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.currencySymbol}, ${loc.currencyCode}, Litres, and local supermarket produce references where natural). Highlight how every meal across the week will be varied to match their ${q.cuisinePreferences.map((c) => c.label).join(', ')} preferences, ${MEAT_QUALITY_LABELS[q.meatQualityTier]} selection, and ${targets.caloriesKcal} kcal target while sharing fresh ingredients to minimise food waste.`;
 
       const rawText = await generateJsonWithModelFallback(
         ai,
@@ -1488,12 +1608,22 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
       variationSeed?: number;
     };
     const q = normaliseQuestionnaire(body.questionnaire || {});
+    const loc = await resolveMealPlannerLocation(q.plannerLocationInput);
+    const sym = loc.currencySymbol;
+    const fx = loc.fxPerGbp;
+    const meatMult =
+      q.dietaryType === 'meat_eater' ? MEAT_QUALITY_MULTIPLIER[q.meatQualityTier] : 1.0;
+    const meatBudgetFactor = q.dietaryType === 'meat_eater' ? 0.58 + 0.42 * meatMult : 1.0;
+
     const targets = computeTargetsFromQuestionnaire(q);
     const adults = q.householdAdults;
     const rawBudget = body.weeklyBudgetGbp ?? body.questionnaire?.weeklyBudgetGbp;
+    const minBudgetLocal = Math.max(20, Math.round(22 * fx));
+    const maxBudgetLocal = Math.round(600 * fx);
+    const defaultBudgetLocal = Math.round(48 * adults * meatBudgetFactor * fx);
     const weeklyBudgetGbp = Math.min(
-      500,
-      Math.max(22, roundMoney(Number(rawBudget) || 48 * adults))
+      maxBudgetLocal,
+      Math.max(minBudgetLocal, roundMoney(Number(rawBudget) || defaultBudgetLocal))
     );
     const fourteenDayBudgetGbp = roundMoney(weeklyBudgetGbp * 2);
     const seedOffset = Math.max(0, Math.abs(Math.floor(Number(body.variationSeed) || 0)));
@@ -1592,6 +1722,7 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
 
     // 4. Allocate 28 Meat & Fish Slots across 14 days for Meat Eaters
     const perAdultWeekly = weeklyBudgetGbp / adults;
+    const perAdultWeeklyGbpEquiv = perAdultWeekly / Math.max(0.5, fx);
     let meatSequence28: Array<string | undefined> = Array(28).fill(undefined);
     if (q.dietaryType === 'meat_eater') {
       const safeMeatPrefs = q.meatPreferences.filter((mp) => {
@@ -1671,6 +1802,7 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
         for (const tpl of rotated) {
           const adapted = adaptTemplateForAllergiesAndPrefs(tpl, q, {
             targetSlotCaloriesKcal: targetCal,
+            loc,
           });
           const norm = adapted.recipe.title.trim().toLowerCase();
           if (canUseTitleOnDay(norm, dayIndex, requireBrandNew)) {
@@ -1686,6 +1818,7 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
         const touch = breakfastSnackStyleTouches[Math.floor(v / rotated.length) % breakfastSnackStyleTouches.length];
         const adapted = adaptTemplateForAllergiesAndPrefs(tpl, q, {
           targetSlotCaloriesKcal: targetCal,
+          loc,
         });
         const customTitle = `${adapted.recipe.title} ${touch}`;
         if (canUseTitleOnDay(customTitle.trim().toLowerCase(), dayIndex, false)) {
@@ -1702,6 +1835,7 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
 
       const fallbackAdapted = adaptTemplateForAllergiesAndPrefs(rotated[0], q, {
         targetSlotCaloriesKcal: targetCal,
+        loc,
       });
       const fallbackTitle = `${fallbackAdapted.recipe.title} (Day ${dayIndex + 1} Special)`;
       registerUsedTitle(fallbackTitle, dayIndex);
@@ -1745,7 +1879,7 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
       const targetMeatMeta = resolveMeatCutMetadata(targetMeatId, q.meatPreferences, {
         cuisineId: targetCuisineId,
         rotationIndex: shellfishRotationIndex,
-        perAdultWeeklyGbp: perAdultWeekly,
+        perAdultWeeklyGbp: perAdultWeeklyGbpEquiv,
         excludedTextLower: `${allergyTextLower} | ${avoidedTextLower}`,
       });
 
@@ -1823,7 +1957,8 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
                 carbVariant: variant,
                 useVegetarianCheeseVariant: vegCheese,
                 shellfishVariantIndex: shellfishRotationIndex,
-                perAdultWeeklyGbp: perAdultWeekly,
+                perAdultWeeklyGbp: perAdultWeeklyGbpEquiv,
+                loc,
               });
               const normTitle = candidate.recipe.title.trim().toLowerCase();
               if (canUseTitleOnDay(normTitle, dayIndex, requireBrandNew)) {
@@ -1851,7 +1986,8 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
               targetSlotCaloriesKcal: slotCalTarget,
               carbVariant: variant,
               shellfishVariantIndex: shellfishRotationIndex,
-              perAdultWeeklyGbp: perAdultWeekly,
+              perAdultWeeklyGbp: perAdultWeeklyGbpEquiv,
+              loc,
             });
             const styledTitle = `${baseCandidate.recipe.title} ${touch}`;
             if (canUseTitleOnDay(styledTitle.trim().toLowerCase(), dayIndex, false)) {
@@ -1875,7 +2011,8 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
         targetSlotCaloriesKcal: slotCalTarget,
         carbVariant: rotatedCarbVariants[0],
         shellfishVariantIndex: shellfishRotationIndex,
-        perAdultWeeklyGbp: perAdultWeekly,
+        perAdultWeeklyGbp: perAdultWeeklyGbpEquiv,
+        loc,
       });
       const uniqueTitle = `${baseFallback.recipe.title} (Chef's Day ${dayIndex + 1} ${slot})`;
       registerUsedTitle(uniqueTitle, dayIndex);
@@ -1926,11 +2063,12 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
       });
     };
 
+    const shopDrinkAmt = formatMoneyText(roundMoney(1.8 * fx), sym);
     const waterDayNotes = [
       'Start the week strong: 500ml water on waking + 500ml before each main meal.',
       'Keep a 1L bottle filled at your desk — finish Bottle #1 before 1pm, Bottle #2 before 5pm.',
       'Mid-week recovery check: pale straw hydration keeps training strength & focus sharp.',
-      'Add a slice of lemon or cucumber to chilled tap water instead of £1.80 shop drinks.',
+      `Add a slice of lemon or cucumber to chilled tap water instead of ${shopDrinkAmt} shop drinks.`,
       'Friday fakeaway night: drink 500ml cool water alongside spiced evening dishes.',
       'Weekend active day / Parkrun: add an extra 500ml water across your morning session.',
       'Sunday reset: sip 500ml water while checking remaining grains & spices for zero waste.',
@@ -2083,9 +2221,9 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
 
       const bulkSavingNote =
         b.category === 'Herbs & Spices'
-          ? `1 jar seasons ${b.usedInMealsCount} ${b.usedInMealsCount === 1 ? 'dish' : 'dishes'} across 14 days (£0 in Week 2) — tick off if already in your spice rack`
+          ? `1 jar seasons ${b.usedInMealsCount} ${b.usedInMealsCount === 1 ? 'dish' : 'dishes'} across 14 days (${sym}0 in Week 2) — tick off if already in your spice rack`
           : week2Packs === 0
-            ? `Week 1 pack covers all ${b.usedInMealsCount} varied meals across both weeks (£0 in Week 2)`
+            ? `Week 1 pack covers all ${b.usedInMealsCount} varied meals across both weeks (${sym}0 in Week 2)`
             : `Cross-used across ${b.usedInMealsCount} different meals — minimal leftover waste`;
 
       return {
@@ -2115,7 +2253,7 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
           week1CostGbp: w1,
           week2CostGbp: w2,
           total14DayCostGbp: roundMoney(w1 + w2),
-          bulkSavingNote: `${item.bulkSavingNote} · Value/Discounter tier pricing applied`,
+          bulkSavingNote: `${item.bulkSavingNote} · ${loc.supermarkets[0]?.storeName || 'Value'} tier pricing applied`,
         };
       });
     }
@@ -2142,43 +2280,50 @@ Write concise, encouraging UK English (use £, Fibre, Litres). Highlight how eve
     const total14DaySpendGbp = roundMoney(week1EstimatedSpendGbp + week2EstimatedSpendGbp);
 
     const typicalUnplanned14DaySpendGbp = roundMoney(
-      Math.max(total14DaySpendGbp * 1.34, 152 * adults)
+      Math.max(total14DaySpendGbp * 1.34, 152 * adults * meatBudgetFactor * fx)
     );
     const estimated14DaySavingsGbp = roundMoney(
-      Math.max(12, typicalUnplanned14DaySpendGbp - total14DaySpendGbp)
+      Math.max(12 * fx, typicalUnplanned14DaySpendGbp - total14DaySpendGbp)
     );
     const savingsPercentage = Math.round(
       (estimated14DaySavingsGbp / typicalUnplanned14DaySpendGbp) * 100
     );
-    const withinBudget = total14DaySpendGbp <= fourteenDayBudgetGbp + 1.5;
+    const withinBudget = total14DaySpendGbp <= fourteenDayBudgetGbp + 1.5 * fx;
 
     const herbsCount = rawShoppingList.filter((i) => i.category === 'Herbs & Spices').length;
+    const spiceTrimLow = Math.round(4 * fx);
+    const spiceTrimHigh = Math.round(8 * fx);
+    const drinkSave14d = Math.round(18 * fx);
 
     let moneySavingTips = [
-      `28 Distinct Weekly Meals, Shared Core Basket: Every breakfast, lunch, dinner, and snack in your 7-day rotation is a different dish, yet all ${rawShoppingList.length} shopping items (including ${herbsCount} herbs & spices) cross-use the same fresh packs so nothing goes mouldy in the fridge.`,
-      `Zero-Waste Protein Pack Pairing: Fresh meat, fish, tofu, and legume packs are split across 2–4 completely different cuisines in the same week so every opened pack is finished cleanly before its use-by date.`,
-      `Spice Rack Audit First: Tick off any of the ${herbsCount} Herbs & Spices jars you already own using the Shopping List category filter to trim £4–£8 off Week 1 immediately.`,
-      `Week 1 Storecupboard Carryover: Rolled oats, 1kg rice, wholewheat pasta, couscous, seeds, and spices bought in Week 1 (£${week1EstimatedSpendGbp.toFixed(2)}) carry into Week 2 (£${week2EstimatedSpendGbp.toFixed(2)}).`,
-      `Tap Hydration Advantage: Hitting your ${targets.waterLitres.toFixed(1)}L daily water target with a reusable bottle replaces £18+ of meal-deal drinks across 14 days.`,
+      `28 Distinct Weekly Meals, Shared Core Basket: Every breakfast, lunch, dinner, and snack in your 7-day rotation is a different dish, yet all ${rawShoppingList.length} shopping items (including ${herbsCount} herbs & spices) cross-use the same fresh packs suited to ${loc.displayLabel} supermarkets so nothing goes to waste.`,
+      `Cut Quality & Local Grocer Match (${MEAT_QUALITY_LABELS[q.meatQualityTier]}): Proteins and fresh produce are aligned with ${loc.localStoreSearchContextHint} so opened packs finish cleanly across 2–4 different cuisines.`,
+      `Spice Rack Audit First: Tick off any of the ${herbsCount} Herbs & Spices jars you already own using the Shopping List category filter to trim ${sym}${spiceTrimLow}–${sym}${spiceTrimHigh} off Week 1 immediately.`,
+      `Week 1 Storecupboard Carryover: Rolled oats, 1kg rice, wholewheat pasta, couscous, seeds, and spices bought in Week 1 (${formatMoneyText(week1EstimatedSpendGbp, sym)}) carry into Week 2 (${formatMoneyText(week2EstimatedSpendGbp, sym)}).`,
+      `Tap Hydration Advantage: Hitting your ${targets.waterLitres.toFixed(1)}L daily water target with a reusable bottle replaces ${sym}${drinkSave14d}+ of convenience drinks across 14 days.`,
     ];
 
     let budgetSummaryNote = withinBudget
-      ? `Planned 14-day spend (£${total14DaySpendGbp.toFixed(2)}) sits £${Math.max(0, roundMoney(fourteenDayBudgetGbp - total14DaySpendGbp)).toFixed(2)} UNDER your £${fourteenDayBudgetGbp.toFixed(2)} 14-day budget (£${weeklyBudgetGbp.toFixed(2)}/wk) while delivering 28 distinct weekly meals calibrated to ${targets.caloriesKcal} kcal/day — saving an estimated £${estimated14DaySavingsGbp.toFixed(2)} (${savingsPercentage}%) vs unplanned food spend.`
-      : `Your £${weeklyBudgetGbp.toFixed(2)}/wk target is ultra-lean for ${adults} adult${adults > 1 ? 's' : ''} at ${targets.caloriesKcal} kcal/day — we cross-utilised pack sizes across 28 distinct weekly meals to average £${(total14DaySpendGbp / 2).toFixed(2)}/wk (£${total14DaySpendGbp.toFixed(2)} over 14 days). Tick off existing herbs & spices or use "Search Cheapest Local Stores" below to save a further 8–14%!`;
+      ? `Planned 14-day spend in ${loc.displayLabel} (${formatMoneyText(total14DaySpendGbp, sym)}) sits ${formatMoneyText(Math.max(0, roundMoney(fourteenDayBudgetGbp - total14DaySpendGbp)), sym)} UNDER your ${formatMoneyText(fourteenDayBudgetGbp, sym)} 14-day budget (${formatMoneyText(weeklyBudgetGbp, sym)}/wk) with ${MEAT_QUALITY_LABELS[q.meatQualityTier]} cuts — saving an estimated ${formatMoneyText(estimated14DaySavingsGbp, sym)} (${savingsPercentage}%) vs unplanned food spend.`
+      : `Your ${formatMoneyText(weeklyBudgetGbp, sym)}/wk target is ultra-lean for ${adults} adult${adults > 1 ? 's' : ''} (${MEAT_QUALITY_LABELS[q.meatQualityTier]}) at ${targets.caloriesKcal} kcal/day — we cross-utilised pack sizes across 28 distinct weekly meals to average ${formatMoneyText(total14DaySpendGbp / 2, sym)}/wk (${formatMoneyText(total14DaySpendGbp, sym)} over 14 days). Compare ${loc.localStoreSearchContextHint} in Cheapest Local Stores to trim a further 8–14%!`;
 
     let usedLiveAi = false;
     const ai = getAiClient();
     if (ai) {
       try {
-        const aiPrompt = `You are a UK Smart-Budget Sports Nutritionist for JSC PT & Performance.
+        const aiPrompt = `You are a Smart-Budget Sports Nutritionist for JSC PT & Performance serving a client in ${loc.displayLabel}.
 Client 14-Day Plan Summary:
+- Local Supermarket Region (this schedule only): ${loc.displayLabel} (${loc.localStoreSearchContextHint})
+- Currency: ${loc.currencyCode} (${sym})
+- Meat Cut Quality Tier: ${q.dietaryType === 'meat_eater' ? MEAT_QUALITY_LABELS[q.meatQualityTier] : 'Meat-Free'}
 - Goal: ${q.fitnessGoal}, Target Calories: ${targets.caloriesKcal} kcal/day, Diet: ${q.dietaryType}
-- Weekly Budget: £${weeklyBudgetGbp.toFixed(2)}/wk (£${fourteenDayBudgetGbp.toFixed(2)} for 14 days)
-- Calculated Plan Cost: Week 1 £${week1EstimatedSpendGbp.toFixed(2)}, Week 2 £${week2EstimatedSpendGbp.toFixed(2)}, 14-Day Total £${total14DaySpendGbp.toFixed(2)}
+- Weekly Budget: ${formatMoneyText(weeklyBudgetGbp, sym)}/wk (${formatMoneyText(fourteenDayBudgetGbp, sym)} for 14 days)
+- Calculated Plan Cost: Week 1 ${formatMoneyText(week1EstimatedSpendGbp, sym)}, Week 2 ${formatMoneyText(week2EstimatedSpendGbp, sym)}, 14-Day Total ${formatMoneyText(total14DaySpendGbp, sym)}
+- Local Produce Stocked: ${loc.produceAssumptions.join(' ')}
 - Cuisines chosen: ${q.cuisinePreferences.map((c) => `${c.label} (${c.level})`).join(', ')}
 - Proteins chosen: ${q.dietaryType === 'meat_eater' ? q.meatPreferences.map((m) => `${m.label} (${m.level})`).join(', ') : q.dietaryType}
 
-Return 5 sharp, practical UK supermarket money-saving & zero-waste tips explaining how cooking different meals across the week from shared fresh packs eliminates food waste, plus a 2-sentence budget summary note.`;
+Return 5 sharp, practical local supermarket money-saving & zero-waste tips tailored specifically to ${loc.displayLabel} supermarkets (${loc.localStoreSearchContextHint}) and ${loc.currencySymbol} pricing, explaining how cooking different meals from shared fresh packs eliminates waste, plus a 2-sentence budget summary note.`;
 
         const aiRawText = await generateJsonWithModelFallback(
           ai,
@@ -2208,7 +2353,7 @@ Return 5 sharp, practical UK supermarket money-saving & zero-waste tips explaini
           usedLiveAi = true;
         }
       } catch {
-        // Keep deterministic UK budget summary & zero-waste tips
+        // Keep deterministic local budget summary & zero-waste tips
       }
     }
 
@@ -2225,6 +2370,13 @@ Return 5 sharp, practical UK supermarket money-saving & zero-waste tips explaini
       savingsPercentage,
       withinBudget,
       budgetSummaryNote,
+      currencyCode: loc.currencyCode,
+      currencySymbol: loc.currencySymbol,
+      fxPerGbp: loc.fxPerGbp,
+      locationLabel: loc.displayLabel,
+      countryCode: loc.countryCode,
+      meatQualityTier: q.meatQualityTier,
+      localSupermarketAssumptions: loc.produceAssumptions,
       hydrationPlan: {
         dailyWaterLitres: targets.waterLitres,
         dailyGlasses250ml: targets.waterGlasses250ml,
@@ -2232,7 +2384,7 @@ Return 5 sharp, practical UK supermarket money-saving & zero-waste tips explaini
         checkpoints: [
           'Morning Wake-Up: 500ml water within 15 minutes of waking',
           'Mid-Morning & Pre-Lunch: 750ml water before 13:00',
-          'Afternoon & Studio/Run Training: 1,000ml water between 13:00 and 18:00',
+          'Afternoon & Training Window: 1,000ml water between 13:00 and 18:00',
           `Evening Dinner & Wind-Down: Final ${Math.max(0.4, roundMoney(targets.waterLitres - 2.25)).toFixed(2)}L with dinner`,
         ],
       },
@@ -2255,6 +2407,10 @@ Return 5 sharp, practical UK supermarket money-saving & zero-waste tips explaini
   app.post('/api/meal-tracker-pro/search-local-stores', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       locationQuery?: string;
+      latitude?: number;
+      longitude?: number;
+      meatQualityTier?: MeatQualityTier | string;
+      dietaryType?: DietaryType | string;
       shoppingList?: Array<{
         name: string;
         packSizeLabel: string;
@@ -2264,105 +2420,90 @@ Return 5 sharp, practical UK supermarket money-saving & zero-waste tips explaini
       }>;
     };
 
-    const locationLabel = String(body.locationQuery || 'Rushden NN10').trim() || 'Rushden NN10';
+    const loc = await resolveMealPlannerLocation({
+      latitude: body.latitude,
+      longitude: body.longitude,
+      locationQuery: body.locationQuery,
+    });
+    const meatQualityTier = normaliseMeatQualityTier(body.meatQualityTier);
+    const sym = loc.currencySymbol;
+    const fx = loc.fxPerGbp;
+    const meatMult =
+      body.dietaryType === 'vegetarian' || body.dietaryType === 'vegan'
+        ? 1.0
+        : MEAT_QUALITY_MULTIPLIER[meatQualityTier];
+
+    const fallbackChickenName = applyMeatCutQualityPrefix(
+      'British Chicken Breast Fillets',
+      meatQualityTier,
+      loc.countryCode
+    );
+    const fallbackOatsName = localizeNonMeatIngredientName('Scottish Rolled Porridge Oats', loc.countryCode);
+
     const items =
       Array.isArray(body.shoppingList) && body.shoppingList.length > 0
         ? body.shoppingList
         : [
             {
-              name: 'British Chicken Breast Fillets',
+              name: fallbackChickenName,
               packSizeLabel: '1kg saver pack',
               week1Quantity: 1,
               week2Quantity: 1,
-              week1CostGbp: 6.29,
+              week1CostGbp: roundMoney(6.29 * meatMult * fx),
             },
             {
-              name: 'Scottish Rolled Porridge Oats',
+              name: fallbackOatsName,
               packSizeLabel: '1kg bag',
               week1Quantity: 1,
               week2Quantity: 0,
-              week1CostGbp: 0.95,
+              week1CostGbp: roundMoney(0.95 * fx),
             },
           ];
 
-    const storeProfiles = [
-      {
-        storeName: 'Aldi',
-        storeTier: 'Value Discounter' as const,
-        multiplier: 0.89,
-        defaultBranch: `Aldi Local Superstore near ${locationLabel}`,
-        distanceNote: '~1.1 miles',
-        highlightStrengths: 'Lowest fresh meat saver packs, rolled oats, tinned legumes & root veg',
-      },
-      {
-        storeName: 'Lidl',
-        storeTier: 'Value Discounter' as const,
-        multiplier: 0.91,
-        defaultBranch: `Lidl Superstore near ${locationLabel}`,
-        distanceNote: '~1.4 miles',
-        highlightStrengths: 'Cheapest 0% Greek-style yoghurt, bakery loaves, spices & fresh peppers',
-      },
-      {
-        storeName: 'Asda',
-        storeTier: 'Big Four Supermarket' as const,
-        multiplier: 0.96,
-        defaultBranch: `Asda Superstore serving ${locationLabel}`,
-        distanceNote: '~1.8 miles',
-        highlightStrengths: 'Just Essentials bulk rice, world-food curry spices & frozen berry bags',
-      },
-      {
-        storeName: 'Tesco',
-        storeTier: 'Big Four Supermarket' as const,
-        multiplier: 1.0,
-        defaultBranch: `Tesco Extra / Superstore near ${locationLabel}`,
-        distanceNote: '~1.6 miles',
-        highlightStrengths: 'Aldi Price Match staples + Clubcard multi-buy savings on tofu & fish',
-      },
-      {
-        storeName: 'Morrisons',
-        storeTier: 'Big Four Supermarket' as const,
-        multiplier: 1.04,
-        defaultBranch: `Morrisons Superstore serving ${locationLabel}`,
-        distanceNote: '~2.7 miles',
-        highlightStrengths: 'Market Street butcher counter & bulk fresh British vegetables',
-      },
-      {
-        storeName: "Sainsbury's",
-        storeTier: 'Big Four Supermarket' as const,
-        multiplier: 1.07,
-        defaultBranch: `Sainsbury's Superstore near ${locationLabel}`,
-        distanceNote: '~2.9 miles',
-        highlightStrengths: 'Nectar prices on specialist gluten-free, plant-based & Mediterranean lines',
-      },
-    ];
+    const storeProfiles = loc.supermarkets.map((s) => ({
+      ...s,
+      defaultBranch: `${s.defaultBranchPrefix} — ${loc.displayLabel}`,
+    }));
 
     let customBranchMap: Record<string, { branch: string; distance: string }> = {};
+    let aiItemPrices: Record<string, Record<string, number>> = {};
+    let aiProduceAssumptions: string[] = [];
     let groundingSources: Array<{ title: string; uri: string }> = [];
     let aiTips: string[] = [];
     let usedLiveAi = false;
 
-    const resolvedDistrict = await resolveUkAreaDistrict(locationLabel);
-    if (resolvedDistrict) {
-      storeProfiles.forEach((spItem) => {
-        spItem.defaultBranch = `${spItem.storeName} Superstore (${resolvedDistrict} · ${locationLabel})`;
-      });
-    }
-
     const ai = getAiClient();
     if (ai && Date.now() >= searchGroundingCooldownUntilMs) {
       try {
-        const searchPrompt = `Find the main budget and major supermarkets (Aldi, Lidl, Asda, Tesco, Morrisons, Sainsbury's) closest to "${locationLabel}" in the UK, including street/retail park names and approximate distance.
-Return ONLY a valid JSON object (no markdown fences) with this structure:
+        const storeListStr = storeProfiles.map((s) => s.storeName).join(', ');
+        const keyItemsForSearch = items
+          .slice(0, 10)
+          .map((it) => `${it.name} (${it.packSizeLabel})`)
+          .join('; ');
+        const branchTemplateLines = storeProfiles
+          .map(
+            (s) =>
+              `    "${s.storeName}": { "branch": "Closest real store suburb/street near ${loc.displayLabel}", "distance": "${loc.countryCode === 'GB' || loc.countryCode === 'US' ? 'e.g. 1.2 miles' : 'e.g. 1.5 km'}" }`
+          )
+          .join(',\n');
+
+        const searchPrompt = `Search for the closest real branches and current supermarket pack prices in ${loc.displayLabel} (${loc.countryName}) across these local chains: ${storeListStr}.
+Client meat & seafood cut quality preference: ${MEAT_QUALITY_LABELS[meatQualityTier]}.
+Currency: ${loc.currencyCode} (${sym}).
+Scheduled shopping list sample items to price check in ${loc.currencyCode}: ${keyItemsForSearch}.
+
+Return ONLY a valid JSON object (no markdown fences) with this exact structure:
 {
   "branches": {
-    "Aldi": { "branch": "Retail park or street name", "distance": "e.g. 0.9 miles" },
-    "Lidl": { "branch": "...", "distance": "..." },
-    "Asda": { "branch": "...", "distance": "..." },
-    "Tesco": { "branch": "...", "distance": "..." },
-    "Morrisons": { "branch": "...", "distance": "..." },
-    "Sainsbury's": { "branch": "...", "distance": "..." }
+${branchTemplateLines}
   },
-  "localTips": ["Tip 1 specific to shopping near ${locationLabel}", "Tip 2"]
+  "itemPrices": {
+    "Ingredient Name": { "Store Name": 6.50 }
+  },
+  "stockedProduceAssumptions": [
+    "2-3 short notes describing local produce varieties & meat/seafood lines typically stocked at ${storeListStr} in ${loc.city || loc.displayLabel}"
+  ],
+  "localTips": ["Tip 1 specific to shopping at local stores near ${loc.displayLabel}", "Tip 2"]
 }`;
 
         const groundingModel =
@@ -2376,7 +2517,7 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
               tools: [{ googleSearch: {} }],
             },
           }),
-          5500
+          6800
         );
 
         const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
@@ -2401,6 +2542,15 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
           if (parsed.branches && typeof parsed.branches === 'object') {
             customBranchMap = parsed.branches;
           }
+          if (parsed.itemPrices && typeof parsed.itemPrices === 'object') {
+            aiItemPrices = parsed.itemPrices;
+          }
+          if (Array.isArray(parsed.stockedProduceAssumptions)) {
+            aiProduceAssumptions = parsed.stockedProduceAssumptions
+              .map((t: unknown) => String(t))
+              .filter(Boolean)
+              .slice(0, 4);
+          }
           if (Array.isArray(parsed.localTips)) {
             aiTips = parsed.localTips.map((t: unknown) => String(t)).slice(0, 3);
           }
@@ -2417,16 +2567,36 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
       const unitBase =
         item.week1Quantity > 0
           ? item.week1CostGbp / item.week1Quantity
-          : Math.max(0.65, item.week1CostGbp || 1.25);
+          : Math.max(roundMoney(0.65 * fx), item.week1CostGbp || roundMoney(1.25 * fx));
+
+      // Try fuzzy match from live Search Grounding itemPrices
+      const aiRowKey = Object.keys(aiItemPrices).find(
+        (k) =>
+          k.toLowerCase() === item.name.toLowerCase() ||
+          item.name.toLowerCase().includes(k.toLowerCase()) ||
+          k.toLowerCase().includes(item.name.toLowerCase())
+      );
+      const aiStorePrices = aiRowKey ? aiItemPrices[aiRowKey] : undefined;
 
       const pricesByStore: Record<string, number> = {};
-      let cheapestStore = 'Aldi';
-      let cheapestPriceGbp = 9999;
+      let cheapestStore = storeProfiles[0]?.storeName || 'Local Grocer';
+      let cheapestPriceGbp = 99999;
       let highestPriceGbp = 0;
 
       storeProfiles.forEach((spItem, sIdx) => {
+        const aiCandidate = aiStorePrices ? Number(aiStorePrices[spItem.storeName]) : NaN;
+        const plausibleAiPrice =
+          Number.isFinite(aiCandidate) &&
+          aiCandidate >= unitBase * 0.35 &&
+          aiCandidate <= unitBase * 3.5;
+
         const itemJitter = (idx + sIdx) % 3 === 0 ? -0.03 : (idx + sIdx) % 3 === 1 ? 0.02 : 0;
-        const unitPrice = Math.max(0.35, roundMoney(unitBase * (spItem.multiplier + itemJitter)));
+        const unitPrice = plausibleAiPrice
+          ? roundMoney(aiCandidate)
+          : Math.max(
+              roundMoney(0.35 * fx),
+              roundMoney(unitBase * (spItem.multiplier + itemJitter))
+            );
         pricesByStore[spItem.storeName] = unitPrice;
         if (unitPrice < cheapestPriceGbp) {
           cheapestPriceGbp = unitPrice;
@@ -2471,6 +2641,7 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
         vsAverageSavingGbp: 0,
         matchedItemsCount: items.length,
         highlightStrengths: spItem.highlightStrengths,
+        stockedProduceAssumptions: spItem.stockedProduceAssumptions,
       };
     });
 
@@ -2491,24 +2662,35 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
     const smartSplit14Day = roundMoney(splitWeek1 + splitWeek2);
     const cheapestSingle = stores[0];
     const extraSplitShopSaving14DayGbp = roundMoney(
-      Math.max(0.5, cheapestSingle.fourteenDayBasketGbp - smartSplit14Day)
+      Math.max(0.5 * fx, cheapestSingle.fourteenDayBasketGbp - smartSplit14Day)
     );
 
+    const combinedProduceAssumptions =
+      aiProduceAssumptions.length > 0
+        ? [...aiProduceAssumptions, ...loc.produceAssumptions].slice(0, 5)
+        : loc.produceAssumptions;
+
     res.status(200).json({
-      locationLabel,
+      locationLabel: loc.displayLabel,
+      countryCode: loc.countryCode,
+      currencyCode: loc.currencyCode,
+      currencySymbol: loc.currencySymbol,
+      fxPerGbp: loc.fxPerGbp,
+      meatQualityTier,
       searchedAtIso: new Date().toISOString(),
       cheapestSingleStore: cheapestSingle.storeName,
       cheapestSingleStoreWeekGbp: cheapestSingle.week1BasketGbp,
       smartSplitShopWeekGbp,
-      smartSplitShopSummary: `Buy core proteins, oats & veg at ${stores[0].storeName}, then pick up yoghurt, spices & world grains at ${stores[1]?.storeName || 'Asda'} to save an extra £${extraSplitShopSaving14DayGbp.toFixed(2)} over 14 days.`,
+      smartSplitShopSummary: `Shop core proteins, oats & veg at ${stores[0].storeName}, then pick up yoghurt, spices & specialty cuts (${MEAT_QUALITY_LABELS[meatQualityTier]}) at ${stores[1]?.storeName || stores[0].storeName} to save an extra ${formatMoneyText(extraSplitShopSaving14DayGbp, sym)} over 14 days.`,
       extraSplitShopSaving14DayGbp,
       stores,
       ingredientPrices,
       localMoneySavingTips: [
         ...aiTips,
-        `Shopping your full 14-day list at ${cheapestSingle.storeName} saves £${cheapestSingle.vsAverageSavingGbp.toFixed(2)} compared with the highest-priced local supermarket.`,
-        'Check yellow-sticker chilled protein reductions after 19:00 and freeze fillets immediately in single portions.',
+        `Shopping your full 14-day list at ${cheapestSingle.storeName} in ${loc.city || loc.displayLabel} saves ${formatMoneyText(cheapestSingle.vsAverageSavingGbp, sym)} compared with the highest-priced local supermarket.`,
+        `Check late-evening markdowns on chilled ${MEAT_QUALITY_LABELS[meatQualityTier]} cuts and freeze portions on arrival to protect your ${loc.currencyCode} budget.`,
       ].slice(0, 4),
+      localProduceAssumptions: combinedProduceAssumptions,
       groundingSources,
       usedLiveAi,
     });
@@ -2540,6 +2722,7 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
     };
 
     const q = normaliseQuestionnaire(body.questionnaire || {});
+    const loc = await resolveMealPlannerLocation(q.plannerLocationInput);
     const targets = computeTargetsFromQuestionnaire(q);
     const slot: MealSlot =
       body.slot && ['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(body.slot)
@@ -2623,6 +2806,7 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
         overrideMeatId: preferredMeatId,
         targetSlotCaloriesKcal: slotCalTarget,
         shellfishVariantIndex: swapShellfishIdx,
+        loc,
       }).recipe;
       if (!excludedLowerSet.has(adapted.title.trim().toLowerCase())) {
         fallbackAdapted = adapted;
@@ -2636,6 +2820,7 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
         overrideMeatId: preferredMeatId,
         targetSlotCaloriesKcal: slotCalTarget,
         shellfishVariantIndex: swapShellfishIdx,
+        loc,
       }).recipe;
       fallbackAdapted = {
         ...baseRec,
@@ -2658,18 +2843,21 @@ Return ONLY a valid JSON object (no markdown fences) with this structure:
 
     try {
       const recentListForPrompt = Array.from(excludedLowerSet).slice(0, 24).join('; ');
-      const prompt = `Generate 1 budget-friendly UK ${slot} recipe for JSC PT AI Meal Planner.
+      const prompt = `Generate 1 budget-friendly ${slot} recipe for JSC PT AI Meal Planner tailored to supermarkets in ${loc.displayLabel}.
+- Local Area & Supermarkets: ${loc.displayLabel} (${loc.localStoreSearchContextHint})
+- Currency for prices: ${loc.currencyCode} (${loc.currencySymbol})
+- Meat Cut Quality Tier: ${q.dietaryType === 'meat_eater' ? MEAT_QUALITY_LABELS[q.meatQualityTier] : 'Meat-Free'}
 - Replace current meal (do NOT repeat): "${body.currentMealTitle || 'None'}"
 - Strictly NEVER repeat any meal scheduled within 7 days: ${recentListForPrompt || 'None'}
-- User Custom Request: "${customRequest || 'Give me a different tasty high-protein alternative that uses shared supermarket staples to minimise waste'}"
+- User Custom Request: "${customRequest || 'Give me a different tasty high-protein alternative using stocked local supermarket staples to minimise waste'}"
 - Fitness Goal: ${q.fitnessGoal}
 - Diet: ${q.dietaryType}
 - Strictly Exclude Allergies/Foods: ${[...q.allergies, ...q.avoidedFoodGroups, q.customExclusionsText].filter(Boolean).join(', ') || 'None'}
 - Preferred Cuisines (strictly match one of these): ${q.cuisinePreferences.map((c) => `${c.label} (${c.level})`).join(', ')}
 - Preferred Meats/Fish (if meat_eater): ${q.dietaryType === 'meat_eater' ? q.meatPreferences.map((m) => `${m.label} (${m.level})`).join(', ') : 'None - strictly meat-free & fish-free'}
 - Target Calories for this ${slot}: ~${slotCalTarget} kcal
-- IMPORTANT: Explicitly include the required herbs and spices in the ingredients array with category set to "Herbs & Spices". Other valid categories: "Proteins & Meat", "Fresh Produce", "Grains, Rice & Bakery", "Dairy, Eggs & Chilled", "Tins & Storecupboard".
-- Include a specific water hydration pairing cue and a UK zero-waste supermarket tip. Never use banned names like "High-Protein Berry & Banana Oats with Zero-Sugar Syrup", "Chargrilled Chicken Shawarma Wrap", or "Honey-Teriyaki Glazed Salmon".`;
+- IMPORTANT: Express estimatedCostPerServingGbp and estimatedPortionCostGbp numerically in ${loc.currencyCode} (${loc.currencySymbol}). Use locally stocked produce names for ${loc.displayLabel}. Include herbs & spices with category "Herbs & Spices". Other valid categories: "Proteins & Meat", "Fresh Produce", "Grains, Rice & Bakery", "Dairy, Eggs & Chilled", "Tins & Storecupboard".
+- Include a specific water hydration pairing cue and a local ${loc.displayLabel} supermarket zero-waste tip.`;
 
       const aiRawText = await generateJsonWithModelFallback(
         ai,

@@ -19,6 +19,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  Navigation,
   PiggyBank,
   Plus,
   RefreshCw,
@@ -43,9 +44,11 @@ import {
   COMMON_AVOIDED_FOOD_GROUPS,
   CUISINE_STYLE_OPTIONS,
   MEAT_PREFERENCE_OPTIONS,
+  MEAT_QUALITY_TIERS,
   PRO_DIETARY_TYPES,
   PRO_FITNESS_GOALS,
   calculateRecommendedCaloriesKcal,
+  formatPlanMoney,
   formatShoppingCategoryLabel,
   inferMeatOrFishDescriptionFromName,
   isMeatOptionExcludedByAllergiesOrAvoided,
@@ -55,6 +58,8 @@ import {
   type LocalStoreSearchResponse,
   type MeatCutPreference,
   type MeatPreferenceLevel,
+  type MeatQualityTier,
+  type PlannerLocationContext,
   type ProDietaryType,
   type ProFitnessGoalId,
   type ProGeneratedMealPlan,
@@ -429,6 +434,9 @@ function ensureHerbsAndSpicesInPlan(plan: ProGeneratedMealPlan): ProGeneratedMea
     };
   });
 
+  const planFx = Number(plan.fxPerGbp) > 0 ? Number(plan.fxPerGbp) : 1;
+  const planSym = plan.currencySymbol || '£';
+
   const normalizedShopping: ProShoppingListItem[] = plan.shoppingList.map((item) => ({
     ...item,
     category:
@@ -438,19 +446,22 @@ function ensureHerbsAndSpicesInPlan(plan: ProGeneratedMealPlan): ProGeneratedMea
   }));
 
   const extraSpiceItems: ProShoppingListItem[] = Array.from(spiceUsageCount.values()).map(
-    ({ meta, count }, idx) => ({
-      id: `shop_spice_${idx + 1}`,
-      name: meta.name,
-      category: 'Herbs & Spices',
-      packSizeLabel: meta.packSizeLabel,
-      week1Quantity: 1,
-      week2Quantity: 0,
-      week1CostGbp: meta.packPriceGbp,
-      week2CostGbp: 0,
-      total14DayCostGbp: meta.packPriceGbp,
-      usedInMealsCount: count,
-      bulkSavingNote: `1 jar seasons ${count} ${count === 1 ? 'dish' : 'dishes'} across 14 days (£0 in Week 2) — tick off if already in your spice rack`,
-    })
+    ({ meta, count }, idx) => {
+      const scaledPrice = Math.round(meta.packPriceGbp * planFx * 100) / 100;
+      return {
+        id: `shop_spice_${idx + 1}`,
+        name: meta.name,
+        category: 'Herbs & Spices',
+        packSizeLabel: meta.packSizeLabel,
+        week1Quantity: 1,
+        week2Quantity: 0,
+        week1CostGbp: scaledPrice,
+        week2CostGbp: 0,
+        total14DayCostGbp: scaledPrice,
+        usedInMealsCount: count,
+        bulkSavingNote: `1 jar seasons ${count} ${count === 1 ? 'dish' : 'dishes'} across 14 days (${planSym}0 in Week 2) — tick off if already in your spice rack`,
+      };
+    }
   );
 
   const combinedList = [...normalizedShopping, ...extraSpiceItems];
@@ -466,6 +477,54 @@ function ensureHerbsAndSpicesInPlan(plan: ProGeneratedMealPlan): ProGeneratedMea
     week2EstimatedSpendGbp: week2Spend,
     total14DaySpendGbp: totalSpend,
   };
+}
+
+const STORAGE_KEY_SAVED_PLANNER_LOCATION = 'jsc_meal_planner_saved_location_v1';
+
+const DEFAULT_PLANNER_LOCATION: PlannerLocationContext = {
+  permissionState: 'prompt',
+  sourceMode: 'default',
+  locationQuery: '',
+  displayLabel: 'Rushden, United Kingdom (Default)',
+  city: 'Rushden',
+  region: 'Northamptonshire',
+  countryCode: 'GB',
+  countryName: 'United Kingdom',
+  currencyCode: 'GBP',
+  currencySymbol: '£',
+  fxPerGbp: 1,
+  typicalSupermarkets: ['Aldi', 'Lidl', 'Asda', 'Tesco', 'Morrisons', "Sainsbury's"],
+};
+
+function readSavedPlannerLocationFromStorage(): PlannerLocationContext | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SAVED_PLANNER_LOCATION);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PlannerLocationContext;
+    if (
+      parsed &&
+      typeof parsed.displayLabel === 'string' &&
+      typeof parsed.currencySymbol === 'string' &&
+      (parsed.permissionState === 'granted' || parsed.permissionState === 'manual')
+    ) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeSavedPlannerLocationToStorage(loc: PlannerLocationContext | null): void {
+  try {
+    if (!loc || loc.sourceMode === 'default') {
+      localStorage.removeItem(STORAGE_KEY_SAVED_PLANNER_LOCATION);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY_SAVED_PLANNER_LOCATION, JSON.stringify(loc));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 type ShoppingCategoryFilterMode =
@@ -626,6 +685,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
   const [meatPreferences, setMeatPreferences] = useState<MeatCutPreference[]>(
     DEFAULT_PRO_MEAT_PREFERENCES
   );
+  const [meatQualityTier, setMeatQualityTier] = useState<MeatQualityTier>('standard');
+  const [plannerLocation, setPlannerLocation] = useState<PlannerLocationContext>(
+    () => readSavedPlannerLocationFromStorage() || DEFAULT_PLANNER_LOCATION
+  );
   const [customMeatOptions, setCustomMeatOptions] = useState<CustomMeatOptionDefinition[]>([]);
   const [newMeatOptionName, setNewMeatOptionName] = useState<string>('');
   const [isAddingCustomMeat, setIsAddingCustomMeat] = useState<boolean>(false);
@@ -708,11 +771,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
 
   const autoExcludedMeatIdsRef = useRef<Set<string>>(new Set());
 
-  // Local Cheapest Stores Search
-  const [localAreaQuery, setLocalAreaQuery] = useState<string>('Rushden NN10 0BW');
+  // Local Cheapest Stores Search & Schedule-Scoped Location
+  const [localAreaQuery, setLocalAreaQuery] = useState<string>(
+    () => readSavedPlannerLocationFromStorage()?.locationQuery || ''
+  );
   const [isSearchingStores, setIsSearchingStores] = useState<boolean>(false);
   const [storeComparison, setStoreComparison] = useState<LocalStoreSearchResponse | null>(null);
   const [isDetectingGeo, setIsDetectingGeo] = useState<boolean>(false);
+  const [isResolvingLocation, setIsResolvingLocation] = useState<boolean>(false);
   const [selectedStoreForList, setSelectedStoreForList] = useState<string | null>(null);
   const [isExportingXlsx, setIsExportingXlsx] = useState<boolean>(false);
 
@@ -984,6 +1050,23 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           if (Array.isArray(q.meatPreferences) && q.meatPreferences.length > 0) {
             setMeatPreferences(q.meatPreferences);
           }
+          if (q.meatQualityTier) {
+            setMeatQualityTier(q.meatQualityTier);
+          }
+          if (q.plannerLocation && q.plannerLocation.sourceMode !== 'default') {
+            setPlannerLocation(q.plannerLocation);
+            if (q.plannerLocation.locationQuery) {
+              setLocalAreaQuery(q.plannerLocation.locationQuery);
+            }
+          } else {
+            const persistedLoc = readSavedPlannerLocationFromStorage();
+            if (persistedLoc) {
+              setPlannerLocation(persistedLoc);
+              if (persistedLoc.locationQuery) {
+                setLocalAreaQuery(persistedLoc.locationQuery);
+              }
+            }
+          }
         }
         if (Array.isArray(parsed?.customMeatOptions)) {
           setCustomMeatOptions(parsed.customMeatOptions);
@@ -1223,6 +1306,30 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     );
   };
 
+  const activeCurrencySymbol =
+    generatedPlan?.currencySymbol ||
+    storeComparison?.currencySymbol ||
+    stage1Interpretation?.currencySymbol ||
+    plannerLocation.currencySymbol ||
+    '£';
+  const activeCurrencyCode =
+    generatedPlan?.currencyCode ||
+    storeComparison?.currencyCode ||
+    stage1Interpretation?.currencyCode ||
+    plannerLocation.currencyCode ||
+    'GBP';
+  const activeLocationDisplayLabel =
+    generatedPlan?.locationLabel ||
+    storeComparison?.locationLabel ||
+    stage1Interpretation?.locationLabel ||
+    plannerLocation.displayLabel;
+  const activeFxPerGbp =
+    generatedPlan?.fxPerGbp ??
+    storeComparison?.fxPerGbp ??
+    stage1Interpretation?.fxPerGbp ??
+    plannerLocation.fxPerGbp ??
+    1;
+
   const currentQuestionnaire: ProQuestionnaireInput = useMemo(
     () => ({
       fitnessGoal,
@@ -1235,6 +1342,8 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       customExclusionsText,
       cuisinePreferences,
       meatPreferences: dietaryType === 'meat_eater' ? meatPreferences : [],
+      meatQualityTier,
+      plannerLocation,
       householdAdults,
     }),
     [
@@ -1248,6 +1357,8 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       customExclusionsText,
       cuisinePreferences,
       meatPreferences,
+      meatQualityTier,
+      plannerLocation,
       householdAdults,
     ]
   );
@@ -1258,15 +1369,19 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     nextStores: LocalStoreSearchResponse | null,
     budgetStr: string,
     overrideCustomMeats?: CustomMeatOptionDefinition[],
-    overrideMeatPrefs?: MeatCutPreference[]
+    overrideMeatPrefs?: MeatCutPreference[],
+    overrideMeatQuality?: MeatQualityTier,
+    overrideLocation?: PlannerLocationContext
   ) => {
     try {
-      const questionnaireToSave: ProQuestionnaireInput = overrideMeatPrefs
-        ? {
-            ...currentQuestionnaire,
-            meatPreferences: dietaryType === 'meat_eater' ? overrideMeatPrefs : [],
-          }
-        : currentQuestionnaire;
+      const questionnaireToSave: ProQuestionnaireInput = {
+        ...currentQuestionnaire,
+        ...(overrideMeatPrefs
+          ? { meatPreferences: dietaryType === 'meat_eater' ? overrideMeatPrefs : [] }
+          : {}),
+        ...(overrideMeatQuality ? { meatQualityTier: overrideMeatQuality } : {}),
+        ...(overrideLocation ? { plannerLocation: overrideLocation } : {}),
+      };
       localStorage.setItem(
         `${STORAGE_KEY_PRO_STATE}_${storageSuffix}`,
         JSON.stringify({
@@ -1532,11 +1647,261 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     );
   };
 
+  // Fetch hashed IP fingerprint from backend so previously granted location is reused without re-prompting on the same IP
+  const fetchCurrentClientIpHash = async (): Promise<string | null> => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch('/api/meal-tracker-pro/client-ip-fingerprint', {
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as { ipHash?: string };
+        return typeof json?.ipHash === 'string' && json.ipHash.trim() ? json.ipHash.trim() : null;
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return null;
+    }
+  };
+
+  // Resolve coordinates or city/postcode query to regional supermarkets, currency & produce assumptions
+  const resolvePlannerLocationOnServer = async (params: {
+    latitude?: number;
+    longitude?: number;
+    locationQuery?: string;
+    countryCodeHint?: string;
+    permissionState: PlannerLocationContext['permissionState'];
+    sourceMode: PlannerLocationContext['sourceMode'];
+    fallbackIpHash?: string | null;
+  }): Promise<PlannerLocationContext | null> => {
+    try {
+      const res = await fetch('/api/meal-tracker-pro/resolve-location', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          latitude: params.latitude,
+          longitude: params.longitude,
+          locationQuery: params.locationQuery,
+          countryCodeHint: params.countryCodeHint,
+        }),
+      });
+      if (!res.ok) return null;
+      const payload = (await res.json()) as {
+        location?: {
+          locationQuery: string;
+          displayLabel: string;
+          city: string;
+          region: string;
+          countryCode: string;
+          countryName: string;
+          currencyCode: string;
+          currencySymbol: string;
+          fxPerGbp: number;
+          latitude?: number;
+          longitude?: number;
+          supermarkets?: Array<{ storeName: string }>;
+        };
+        ipHash?: string;
+      };
+      const loc = payload?.location;
+      if (!loc) return null;
+
+      const resolvedCtx: PlannerLocationContext = {
+        permissionState: params.permissionState,
+        sourceMode: params.sourceMode,
+        latitude: loc.latitude ?? params.latitude,
+        longitude: loc.longitude ?? params.longitude,
+        locationQuery: loc.locationQuery || params.locationQuery || loc.displayLabel,
+        displayLabel: loc.displayLabel,
+        city: loc.city,
+        region: loc.region,
+        countryCode: loc.countryCode,
+        countryName: loc.countryName,
+        currencyCode: loc.currencyCode,
+        currencySymbol: loc.currencySymbol,
+        fxPerGbp: loc.fxPerGbp,
+        typicalSupermarkets: Array.isArray(loc.supermarkets)
+          ? loc.supermarkets.map((s) => s.storeName)
+          : undefined,
+        savedIpHash: payload?.ipHash || params.fallbackIpHash || undefined,
+        savedAtIso: new Date().toISOString(),
+      };
+
+      setPlannerLocation(resolvedCtx);
+      setLocalAreaQuery(resolvedCtx.locationQuery || resolvedCtx.displayLabel);
+      writeSavedPlannerLocationToStorage(resolvedCtx);
+      return resolvedCtx;
+    } catch {
+      return null;
+    }
+  };
+
+  // ONLY invoked when user clicks "Generate 14 Day Meal Planner":
+  // Reuses previously saved location silently if user is still on the same IP / believed same location.
+  // Otherwise requests browser location exclusively for this AI Meal Planner schedule.
+  const ensureScheduleLocationOnGenerate = async (): Promise<PlannerLocationContext> => {
+    const storedLoc = readSavedPlannerLocationFromStorage();
+    const candidateLoc =
+      plannerLocation.permissionState === 'granted' || plannerLocation.permissionState === 'manual'
+        ? plannerLocation
+        : storedLoc;
+
+    const currentIpHash = await fetchCurrentClientIpHash();
+
+    // If user previously shared or set their location AND is on the same IP (or IP check unavailable / manual area set),
+    // skip asking for permission again and reuse their previous location directly.
+    if (candidateLoc) {
+      const sameIp = Boolean(
+        candidateLoc.savedIpHash && currentIpHash && candidateLoc.savedIpHash === currentIpHash
+      );
+      const assumedSameLocation =
+        sameIp ||
+        !currentIpHash ||
+        (candidateLoc.sourceMode === 'manual' && Boolean(candidateLoc.locationQuery.trim()));
+
+      if (assumedSameLocation) {
+        const refreshed: PlannerLocationContext =
+          !candidateLoc.savedIpHash && currentIpHash
+            ? { ...candidateLoc, savedIpHash: currentIpHash }
+            : candidateLoc;
+        setPlannerLocation(refreshed);
+        if (refreshed.locationQuery || refreshed.displayLabel) {
+          setLocalAreaQuery(refreshed.locationQuery || refreshed.displayLabel);
+        }
+        writeSavedPlannerLocationToStorage(refreshed);
+        return refreshed;
+      }
+    }
+
+    // First-time generation or IP address changed -> request browser geolocation now
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      return candidateLoc || DEFAULT_PLANNER_LOCATION;
+    }
+
+    setIsResolvingLocation(true);
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: false,
+          timeout: 8500,
+          maximumAge: 600000,
+        });
+      });
+
+      const resolved = await resolvePlannerLocationOnServer({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        permissionState: 'granted',
+        sourceMode: 'geolocation',
+        fallbackIpHash: currentIpHash,
+      });
+      if (resolved) {
+        return resolved;
+      }
+      return candidateLoc || DEFAULT_PLANNER_LOCATION;
+    } catch (err) {
+      const geoErr = err as GeolocationPositionError | undefined;
+      if (candidateLoc) {
+        const retained: PlannerLocationContext = {
+          ...candidateLoc,
+          savedIpHash: currentIpHash || candidateLoc.savedIpHash,
+        };
+        setPlannerLocation(retained);
+        writeSavedPlannerLocationToStorage(retained);
+        return retained;
+      }
+      const fallbackLoc: PlannerLocationContext = {
+        ...DEFAULT_PLANNER_LOCATION,
+        permissionState: geoErr?.code === 1 ? 'denied' : 'prompt',
+      };
+      setPlannerLocation(fallbackLoc);
+      return fallbackLoc;
+    } finally {
+      setIsResolvingLocation(false);
+    }
+  };
+
+  // Shared helper: Fetch local supermarket prices & stocked produce assumptions for a generated plan
+  const fetchLocalStoresForPlan = async (
+    plan: ProGeneratedMealPlan,
+    locCtx: PlannerLocationContext,
+    tierOverride?: MeatQualityTier,
+    areaQueryOverride?: string,
+    openStoresTab = false
+  ): Promise<LocalStoreSearchResponse | null> => {
+    const activeTier = tierOverride || plan.meatQualityTier || meatQualityTier;
+    const effectiveQuery =
+      (areaQueryOverride !== undefined ? areaQueryOverride : localAreaQuery).trim() ||
+      locCtx.locationQuery ||
+      locCtx.displayLabel ||
+      'Rushden NN10';
+    const useCoords = !areaQueryOverride && typeof locCtx.latitude === 'number' && typeof locCtx.longitude === 'number';
+
+    setIsSearchingStores(true);
+    if (openStoresTab) {
+      setActiveWorkspaceTab('stores');
+    }
+    try {
+      const response = await fetch('/api/meal-tracker-pro/search-local-stores', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          locationQuery: effectiveQuery,
+          latitude: useCoords ? locCtx.latitude : undefined,
+          longitude: useCoords ? locCtx.longitude : undefined,
+          meatQualityTier: activeTier,
+          dietaryType,
+          shoppingList: plan.shoppingList,
+        }),
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as LocalStoreSearchResponse;
+      setStoreComparison(data);
+      setSelectedStoreForList(null);
+      persistProWorkspace(
+        stage1Interpretation,
+        plan,
+        data,
+        String(plan.weeklyBudgetGbp),
+        undefined,
+        undefined,
+        activeTier,
+        locCtx
+      );
+      if (openStoresTab) {
+        const sym = data.currencySymbol || plan.currencySymbol || activeCurrencySymbol;
+        setStatusBanner({
+          tone: 'emerald',
+          message: `Compared ${plan.shoppingList.length} ingredients across local supermarkets near ${data.locationLabel} — ${data.cheapestSingleStore} is cheapest at ${formatPlanMoney(data.cheapestSingleStoreWeekGbp, sym)} in Week 1.`,
+        });
+      }
+      return data;
+    } catch {
+      if (openStoresTab) {
+        setStatusBanner({
+          tone: 'amber',
+          message: 'Could not complete local supermarket price lookup — please retry.',
+        });
+      }
+      return null;
+    } finally {
+      setIsSearchingStores(false);
+    }
+  };
+
   // Shared helper: Recalculate Budgeted 14-Day Plan, Recipes & Shopping List
   const runGenerateBudgeted14DayPlan = async (
     weeklyBudgetToUse: number,
     interpretationOverride?: ProStage1Interpretation | null,
-    scrollTargetId = 'pro-results-workbench'
+    scrollTargetId = 'pro-results-workbench',
+    options?: {
+      locationOverride?: PlannerLocationContext;
+      meatQualityOverride?: MeatQualityTier;
+      autoLoadLocalStores?: boolean;
+    }
   ) => {
     if (isPlannerLockedForAccess) {
       setStatusBanner({
@@ -1554,9 +1919,19 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       });
       return;
     }
-    const parsedWeekly = Math.max(22, Number(weeklyBudgetToUse) || 48);
+    const effectiveLoc = options?.locationOverride || plannerLocation;
+    const effectiveTier = options?.meatQualityOverride || meatQualityTier;
+    const fx = effectiveLoc.fxPerGbp || activeFxPerGbp || 1;
+    const minBudgetLocal = Math.max(15, Math.round(22 * fx));
+    const parsedWeekly = Math.max(minBudgetLocal, Number(weeklyBudgetToUse) || Math.round(48 * fx));
     const activeInterpretation =
       interpretationOverride !== undefined ? interpretationOverride : stage1Interpretation;
+    const questionnairePayload: ProQuestionnaireInput = {
+      ...currentQuestionnaire,
+      meatQualityTier: effectiveTier,
+      plannerLocation: effectiveLoc,
+    };
+
     setIsGeneratingPlan(true);
     try {
       const response = await fetch('/api/meal-tracker-pro/generate-plan', {
@@ -1567,7 +1942,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           'x-jsc-user-tier': effectiveQuotaTier,
         },
         body: JSON.stringify({
-          questionnaire: currentQuestionnaire,
+          questionnaire: questionnairePayload,
           weeklyBudgetGbp: parsedWeekly,
           variationSeed: Date.now() % 10000,
           quotaUserKey,
@@ -1603,11 +1978,22 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       setScrolledDayNumbers([]);
       setForceGenerateAllVisible(false);
       setAutoPhotoTriggerCounter((c) => c + 1);
-      persistProWorkspace(activeInterpretation, plan, null, String(parsedWeekly));
+      persistProWorkspace(
+        activeInterpretation,
+        plan,
+        null,
+        String(parsedWeekly),
+        undefined,
+        undefined,
+        effectiveTier,
+        effectiveLoc
+      );
       markUserRanAiMealPlanner(currentUserId);
       const visitorUsageResult = consumeFreeVisitorPlannerTest();
       const updatedPlannerUsage = payload?.fairUsage?.mealPlanner;
-      const baseSuccess = `Recalculated 14-Day Meal Plan, ${plan.shoppingList.length}-item Weekly Shopping List & Hydration Schedule for £${parsedWeekly.toFixed(2)}/week (generated ${formatDateDdMmYyyy(plan.generatedAtIso)})!`;
+      const planSym = plan.currencySymbol || effectiveLoc.currencySymbol || '£';
+      const areaNote = plan.locationLabel ? ` tailored to ${plan.locationLabel}` : '';
+      const baseSuccess = `Recalculated 14-Day Meal Plan${areaNote}, ${plan.shoppingList.length}-item Weekly Shopping List & Hydration Schedule for ${formatPlanMoney(parsedWeekly, planSym)}/week (generated ${formatDateDdMmYyyy(plan.generatedAtIso)})!`;
       setStatusBanner({
         tone: isUnregisteredVisitorMode
           ? visitorUsageResult.remainingNow === 0
@@ -1622,22 +2008,31 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             ? `${baseSuccess} — ${updatedPlannerUsage.policyNotice}`
             : baseSuccess,
       });
+
+      // Automatically pre-fetch local supermarket comparison for the scheduled meals in background
+      if (options?.autoLoadLocalStores !== false) {
+        void fetchLocalStoresForPlan(plan, effectiveLoc, effectiveTier, undefined, false);
+      }
+
       setTimeout(() => {
         document
           .getElementById(scrollTargetId)
           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 100);
+      return plan;
     } catch {
       setStatusBanner({
         tone: 'amber',
         message: 'Unable to build your 14-day meal plan right now — please retry.',
       });
+      return null;
     } finally {
       setIsGeneratingPlan(false);
     }
   };
 
-  // Stage 1 + Auto Stage 2: Press "Generate 14 Day Meal Planner" -> Interpret profile AND automatically recalculate Budgeted 14-Day Plan & Shopping List
+  // Stage 1 + Auto Stage 2: Press "Generate 14 Day Meal Planner" -> Resolve location on-demand (reusing prior location if same IP),
+  // interpret profile AND automatically recalculate Budgeted 14-Day Plan, Shopping List & Local Supermarket Prices
   const handleStage1InterpretQuestionnaire = async () => {
     if (isPlannerLockedForAccess) {
       setStatusBanner({
@@ -1658,6 +2053,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     setIsInterpreting(true);
     setStatusBanner(null);
     try {
+      // Request browser location ONLY now (on clicking Generate 14 Day Meal Planner),
+      // and skip prompting if a previous location is saved for the same IP / believed same location.
+      const activeLoc = await ensureScheduleLocationOnGenerate();
+      const questionnaireWithLoc: ProQuestionnaireInput = {
+        ...currentQuestionnaire,
+        plannerLocation: activeLoc,
+      };
+
       const response = await fetch('/api/meal-tracker-pro/interpret-profile', {
         method: 'POST',
         headers: {
@@ -1666,7 +2069,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           'x-jsc-user-tier': effectiveQuotaTier,
         },
         body: JSON.stringify({
-          ...currentQuestionnaire,
+          ...questionnaireWithLoc,
           quotaUserKey,
           userTier: effectiveQuotaTier,
         }),
@@ -1720,14 +2123,28 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         });
       }
 
-      const recommendedBudget = Math.max(22, Number(data.recommendedWeeklyBudgetGbp) || 48);
-      const effectiveBudget = generatedPlan
-        ? Math.max(22, Number(weeklyBudgetInput) || recommendedBudget)
-        : recommendedBudget;
+      const fx = data.fxPerGbp || activeLoc.fxPerGbp || 1;
+      const minBudgetLocal = Math.max(15, Math.round(22 * fx));
+      const recommendedBudget = Math.max(
+        minBudgetLocal,
+        Number(data.recommendedWeeklyBudgetGbp) || Math.round(48 * fx)
+      );
+      const currencyChanged =
+        Boolean(generatedPlan?.currencyCode) &&
+        Boolean(data.currencyCode) &&
+        generatedPlan?.currencyCode !== data.currencyCode;
+      const effectiveBudget =
+        generatedPlan && !currencyChanged
+          ? Math.max(minBudgetLocal, Number(weeklyBudgetInput) || recommendedBudget)
+          : recommendedBudget;
       const budgetStr = String(effectiveBudget);
       setWeeklyBudgetInput(budgetStr);
 
-      await runGenerateBudgeted14DayPlan(effectiveBudget, data, 'pro-results-workbench');
+      await runGenerateBudgeted14DayPlan(effectiveBudget, data, 'pro-results-workbench', {
+        locationOverride: activeLoc,
+        meatQualityOverride: meatQualityTier,
+        autoLoadLocalStores: true,
+      });
     } catch {
       setStatusBanner({
         tone: 'amber',
@@ -1752,6 +2169,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     autoExcludedMeatIdsRef.current.clear();
     setCuisinePreferences(DEFAULT_PRO_CUISINE_PREFERENCES);
     setMeatPreferences(DEFAULT_PRO_MEAT_PREFERENCES);
+    setMeatQualityTier('standard');
     setCustomMeatOptions([]);
     setNewMeatOptionName('');
     setHouseholdAdults(1);
@@ -1789,51 +2207,123 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     setStatusBanner({
       tone: 'blue',
       message:
-        'Your food preferences, dietary exclusions, custom meat/fish options, and 14-day meal plan have been reset to defaults.',
+        'Your food preferences, dietary exclusions, meat cut quality, custom meat/fish options, and 14-day meal plan have been reset to defaults.',
     });
   };
 
-  // Stage 2: Confirm / Update Weekly Budget (£) -> Recalculate budgeted 14-day meal plan, recipes & shopping list
+  // Stage 2: Confirm / Update Weekly Budget -> Recalculate budgeted 14-day meal plan, recipes & shopping list
   const handleStage2GenerateBudgetedPlan = async () => {
     setStatusBanner(null);
-    const parsedWeekly = Math.max(22, Number(weeklyBudgetInput) || 48);
-    await runGenerateBudgeted14DayPlan(parsedWeekly, stage1Interpretation, 'pro-results-workbench');
+    const minBudgetLocal = Math.max(15, Math.round(22 * activeFxPerGbp));
+    const parsedWeekly = Math.max(
+      minBudgetLocal,
+      Number(weeklyBudgetInput) || Math.round(48 * activeFxPerGbp)
+    );
+    await runGenerateBudgeted14DayPlan(parsedWeekly, stage1Interpretation, 'pro-results-workbench', {
+      locationOverride: plannerLocation,
+      meatQualityOverride: meatQualityTier,
+      autoLoadLocalStores: true,
+    });
   };
 
-  // Search Local Cheapest Stores & Ingredient Prices
+  // Quick Meat Cut Quality Switch inside Results Workbench / Cheapest Local Stores
+  const handleChangeMeatQualityInResults = async (nextTier: MeatQualityTier) => {
+    setMeatQualityTier(nextTier);
+    if (!generatedPlan) return;
+    const prevTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier);
+    const nextTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === nextTier);
+    const prevFactor = 0.58 + 0.42 * (prevTierSpec?.multiplier || 1);
+    const nextFactor = 0.58 + 0.42 * (nextTierSpec?.multiplier || 1);
+    const currentBudgetNum = Math.max(
+      15,
+      Number(weeklyBudgetInput) || generatedPlan.weeklyBudgetGbp
+    );
+    const scaledBudget = Math.max(
+      Math.round(22 * activeFxPerGbp),
+      Math.round((currentBudgetNum * nextFactor) / prevFactor)
+    );
+    setWeeklyBudgetInput(String(scaledBudget));
+    await runGenerateBudgeted14DayPlan(
+      scaledBudget,
+      stage1Interpretation,
+      'pro-results-workbench',
+      {
+        locationOverride: plannerLocation,
+        meatQualityOverride: nextTier,
+        autoLoadLocalStores: true,
+      }
+    );
+  };
+
+  // Search Local Cheapest Stores & Ingredient Prices (supports international cities e.g. "Sydney, Australia")
   const handleSearchLocalCheapestStores = async () => {
     if (!generatedPlan) return;
     if (isPlannerLockedForAccess) {
       triggerVisitorUpgradePrompt();
       return;
     }
-    setIsSearchingStores(true);
-    setActiveWorkspaceTab('stores');
-    try {
-      const response = await fetch('/api/meal-tracker-pro/search-local-stores', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          locationQuery: localAreaQuery.trim() || 'Rushden NN10',
-          shoppingList: generatedPlan.shoppingList,
-        }),
+    const trimmedArea = localAreaQuery.trim();
+    let activeLoc = plannerLocation;
+
+    if (
+      trimmedArea &&
+      trimmedArea.toLowerCase() !== (plannerLocation.locationQuery || '').trim().toLowerCase() &&
+      trimmedArea.toLowerCase() !== (plannerLocation.displayLabel || '').trim().toLowerCase()
+    ) {
+      setIsSearchingStores(true);
+      const resolved = await resolvePlannerLocationOnServer({
+        locationQuery: trimmedArea,
+        permissionState: 'manual',
+        sourceMode: 'manual',
       });
-      const data = (await response.json()) as LocalStoreSearchResponse;
-      setStoreComparison(data);
-      setSelectedStoreForList(null);
-      persistProWorkspace(stage1Interpretation, generatedPlan, data, weeklyBudgetInput);
-      setStatusBanner({
-        tone: 'emerald',
-        message: `Compared ${generatedPlan.shoppingList.length} ingredients across local supermarkets near ${data.locationLabel} — ${data.cheapestSingleStore} is cheapest at £${data.cheapestSingleStoreWeekGbp.toFixed(2)} in Week 1.`,
-      });
-    } catch {
-      setStatusBanner({
-        tone: 'amber',
-        message: 'Could not complete local supermarket price lookup — please retry.',
-      });
-    } finally {
-      setIsSearchingStores(false);
+      if (resolved) {
+        activeLoc = resolved;
+        // If country/currency changed (e.g. UK -> Sydney, Australia), also relocalise the 14-day meal plan & produce!
+        if (
+          generatedPlan.countryCode &&
+          resolved.countryCode &&
+          generatedPlan.countryCode !== resolved.countryCode
+        ) {
+          const prevFx = generatedPlan.fxPerGbp || 1;
+          const nextFx = resolved.fxPerGbp || 1;
+          const scaledBudget = Math.max(
+            Math.round(22 * nextFx),
+            Math.round((generatedPlan.weeklyBudgetGbp / prevFx) * nextFx)
+          );
+          setWeeklyBudgetInput(String(scaledBudget));
+          const rebuiltPlan = await runGenerateBudgeted14DayPlan(
+            scaledBudget,
+            stage1Interpretation,
+            'pro-results-workbench',
+            {
+              locationOverride: resolved,
+              meatQualityOverride: meatQualityTier,
+              autoLoadLocalStores: false,
+            }
+          );
+          if (rebuiltPlan) {
+            await fetchLocalStoresForPlan(
+              rebuiltPlan,
+              resolved,
+              meatQualityTier,
+              resolved.locationQuery || resolved.displayLabel,
+              true
+            );
+          } else {
+            setIsSearchingStores(false);
+          }
+          return;
+        }
+      }
     }
+
+    await fetchLocalStoresForPlan(
+      generatedPlan,
+      activeLoc,
+      meatQualityTier,
+      trimmedArea || undefined,
+      true
+    );
   };
 
   const handleDownloadStoreShoppingExcel = async (storeNameOverride?: string | null) => {
@@ -1867,7 +2357,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setStatusBanner({
         tone: 'amber',
-        message: 'Geolocation is not supported by this browser — type your UK postcode or town.',
+        message: 'Geolocation is not supported by this browser — enter your city, suburb, or postcode (e.g. Sydney, Australia).',
       });
       return;
     }
@@ -1875,22 +2365,39 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
-          const { latitude, longitude } = pos.coords;
-          const res = await fetch(
-            `https://api.postcodes.io/postcodes?lon=${longitude}&lat=${latitude}&limit=1`
-          );
-          const json = await res.json();
-          const nearest = json?.result?.[0];
-          if (nearest?.postcode) {
-            const label = `${nearest.admin_district || ''} ${nearest.postcode}`.trim();
-            setLocalAreaQuery(label);
-          } else {
-            setLocalAreaQuery(`${latitude.toFixed(3)}, ${longitude.toFixed(3)}`);
+          const resolved = await resolvePlannerLocationOnServer({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            permissionState: 'granted',
+            sourceMode: 'geolocation',
+          });
+          if (resolved && generatedPlan) {
+            if (
+              generatedPlan.countryCode &&
+              resolved.countryCode &&
+              generatedPlan.countryCode !== resolved.countryCode
+            ) {
+              const prevFx = generatedPlan.fxPerGbp || 1;
+              const nextFx = resolved.fxPerGbp || 1;
+              const scaledBudget = Math.max(
+                Math.round(22 * nextFx),
+                Math.round((generatedPlan.weeklyBudgetGbp / prevFx) * nextFx)
+              );
+              setWeeklyBudgetInput(String(scaledBudget));
+              await runGenerateBudgeted14DayPlan(
+                scaledBudget,
+                stage1Interpretation,
+                'pro-results-workbench',
+                {
+                  locationOverride: resolved,
+                  meatQualityOverride: meatQualityTier,
+                  autoLoadLocalStores: true,
+                }
+              );
+            } else {
+              await fetchLocalStoresForPlan(generatedPlan, resolved, meatQualityTier, undefined, true);
+            }
           }
-        } catch {
-          setLocalAreaQuery(
-            `${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)}`
-          );
         } finally {
           setIsDetectingGeo(false);
         }
@@ -1899,10 +2406,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         setIsDetectingGeo(false);
         setStatusBanner({
           tone: 'amber',
-          message: 'Location permission declined — enter your UK town or postcode directly.',
+          message:
+            'Location permission declined — type any city, suburb, or postcode (e.g. Sydney, Australia) to compare local supermarkets.',
         });
       },
-      { timeout: 7000 }
+      { timeout: 8000 }
     );
   };
 
@@ -1963,6 +2471,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         savedAtIso: new Date().toISOString(),
         sourceGoalLabel: goalObj?.label || 'Custom Plan',
         dietaryType,
+        currencySymbol: activeCurrencySymbol,
       };
       next = [entry, ...savedRecipes];
       setStatusBanner({
@@ -2283,7 +2792,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       meal.ingredients
         .map(
           (i) =>
-            `${i.name} | ${i.quantityLabel} | £${i.estimatedPortionCostGbp.toFixed(2)}`
+            `${i.name} | ${i.quantityLabel} | ${formatPlanMoney(i.estimatedPortionCostGbp, activeCurrencySymbol)}`
         )
         .join('\n')
     );
@@ -2481,7 +2990,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           data.recipe.ingredients
             .map(
               (i) =>
-                `${i.name} | ${i.quantityLabel} | £${i.estimatedPortionCostGbp.toFixed(2)}`
+                `${i.name} | ${i.quantityLabel} | ${formatPlanMoney(i.estimatedPortionCostGbp, activeCurrencySymbol)}`
             )
             .join('\n')
         );
@@ -2585,7 +3094,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             dateIso: safeDateIso,
             mealSlot: personalLogMealSlot,
             scheduleTitle: meal.title,
-            itemsSummary: `[AI Meal Planner · £${meal.estimatedCostPerServingGbp.toFixed(2)}] ${meal.ingredients
+            itemsSummary: `[AI Meal Planner · ${formatPlanMoney(meal.estimatedCostPerServingGbp, activeCurrencySymbol)}] ${meal.ingredients
               .map((i) => `${i.name} (${i.quantityLabel})`)
               .join(', ')}`.slice(0, 490),
             caloriesKcal: meal.caloriesKcal,
@@ -2977,12 +3486,12 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
               week1CostGbp: 0,
               week2CostGbp: 0,
               total14DayCostGbp: 0,
-              bulkSavingNote: `Owned in cupboard (£0.00 to buy) · ${item.bulkSavingNote}`,
+              bulkSavingNote: `Owned in cupboard (${formatPlanMoney(0, activeCurrencySymbol)} to buy) · ${item.bulkSavingNote}`,
             }
           : item
       ),
     };
-  }, [generatedPlan, dynamicShoppingTotals, checkedShopIds]);
+  }, [generatedPlan, dynamicShoppingTotals, checkedShopIds, activeCurrencySymbol]);
 
   const filteredRemainingSpendGbp = useMemo(() => {
     const allowedCats = new Set(visibleShoppingCategories);
@@ -3791,12 +4300,64 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
               <div className="space-y-4 pt-4 border-t border-slate-100">
                 <div>
                   <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900">
-                    05 · Specify Your Meat &amp; Fish Preferences (Optional)
+                    05 · Specify Your Meat &amp; Fish Preferences &amp; Cut Quality
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Choose the meats and fish you enjoy most (or add your own favourites below) so
-                    your 14-day lunches and dinners are built around your choices.
+                    Choose the quality tier of meat &amp; seafood cuts you prefer, plus the meats
+                    and fish you enjoy most, so your 14-day schedule and local supermarket pricing
+                    match how you actually shop.
                   </p>
+                </div>
+
+                {/* Quality of Meat & Seafood Cuts Selector */}
+                <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-900">
+                      Quality of Meat &amp; Seafood Cuts
+                    </span>
+                    <span className="text-[11px] text-slate-600">
+                      Adjusts recommended cuts &amp; local supermarket prices
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {MEAT_QUALITY_TIERS.map((tier) => {
+                      const active = meatQualityTier === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => setMeatQualityTier(tier.id)}
+                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                            active
+                              ? 'bg-slate-950 text-white border-slate-950 shadow-xs'
+                              : 'bg-white text-slate-900 border-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold leading-snug">
+                              {tier.shortLabel}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                active
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {tier.badgeText}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-[11px] mt-1 leading-snug ${
+                              active ? 'text-slate-300' : 'text-slate-600'
+                            }`}
+                          >
+                            {tier.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Add Custom Meat or Fish Option Input */}
@@ -3978,18 +4539,28 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             {/* Primary Generate 14 Day Meal Planner CTA */}
             <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="text-xs text-slate-600">
-                <strong>Instant Recalculation:</strong> Clicking{' '}
-                <strong>Generate 14 Day Meal Planner</strong> interprets your profile and
-                automatically recalculates your Budgeted 14-Day Plan, Shopping List &amp; fresh
-                14-day meal schedule below (with zero meal repeats within 7 days).
+                <strong>Local Supermarket Schedule:</strong> Clicking{' '}
+                <strong>Generate 14 Day Meal Planner</strong> requests your location for this
+                schedule only (reusing your previous area automatically when unchanged) to tailor
+                meals, stocked produce, cut quality, and local supermarket prices.
               </div>
               <button
                 type="button"
                 onClick={handleStage1InterpretQuestionnaire}
-                disabled={isInterpreting || isGeneratingPlan || isPlannerFairUsageBlocked}
+                disabled={
+                  isResolvingLocation ||
+                  isInterpreting ||
+                  isGeneratingPlan ||
+                  isPlannerFairUsageBlocked
+                }
                 className="px-6 py-3.5 rounded-xl bg-slate-950 hover:bg-slate-800 disabled:opacity-60 text-amber-300 font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer shadow-sm transition-colors"
               >
-                {isInterpreting || isGeneratingPlan ? (
+                {isResolvingLocation ? (
+                  <>
+                    <Navigation className="w-4 h-4 animate-pulse shrink-0" />
+                    <span>Checking Local Supermarkets for This Schedule...</span>
+                  </>
+                ) : isInterpreting || isGeneratingPlan ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                     <span>Recalculating 14-Day Plan &amp; Shopping List...</span>
@@ -4108,12 +4679,12 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             <div className="p-5 rounded-2xl bg-amber-50/70 border border-amber-300 space-y-4">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  What is your weekly food budget (£) for the next 14 days?
+                  What is your weekly food budget ({activeCurrencySymbol} {activeCurrencyCode}) for
+                  the next 14 days?
                 </h3>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Choose a suggested tier below or enter your exact weekly grocery budget. We will
-                  batch-plan ingredients, calculate costs &amp; savings, and build every recipe
-                  around this budget.
+                  Calibrated for <strong>{activeLocationDisplayLabel}</strong>. Choose a suggested
+                  tier below or enter your exact weekly grocery budget.
                 </p>
               </div>
 
@@ -4136,7 +4707,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                           {tier.label}
                         </span>
                         <span className="font-mono tabular-nums text-base font-extrabold text-amber-500">
-                          £{tier.weeklyGbp}/wk
+                          {formatPlanMoney(tier.weeklyGbp, activeCurrencySymbol, 0)}/wk
                         </span>
                       </div>
                       <div
@@ -4144,7 +4715,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                           isSelected ? 'text-slate-300' : 'text-slate-500'
                         }`}
                       >
-                        14-Day Total: £{tier.fourteenDayGbp}
+                        14-Day Total: {formatPlanMoney(tier.fourteenDayGbp, activeCurrencySymbol, 0)}
                       </div>
                       <p
                         className={`text-xs mt-1.5 leading-snug ${
@@ -4162,26 +4733,26 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="block">
                     <span className="block text-xs font-bold text-slate-800 mb-1">
-                      Your Weekly Budget (£ / week)
+                      Your Weekly Budget ({activeCurrencySymbol} / week)
                     </span>
                     <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-600">
-                        £
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-600 text-sm">
+                        {activeCurrencySymbol}
                       </span>
                       <input
                         type="number"
-                        min={22}
-                        max={500}
+                        min={15}
+                        max={Math.round(600 * activeFxPerGbp)}
                         step={1}
                         value={weeklyBudgetInput}
                         onChange={(e) => setWeeklyBudgetInput(e.target.value)}
-                        className="pl-7 pr-3 py-2.5 w-36 rounded-xl border border-slate-400 bg-white font-mono tabular-nums text-base font-extrabold text-slate-900"
+                        className="pl-9 pr-3 py-2.5 w-40 rounded-xl border border-slate-400 bg-white font-mono tabular-nums text-base font-extrabold text-slate-900"
                       />
                     </div>
                   </label>
                   <div className="pb-2 text-xs text-slate-700 font-mono tabular-nums">
-                    = <strong>£{(parsedBudgetWeeklyNum * 2).toFixed(2)}</strong> total budget over{' '}
-                    <strong>14 days</strong> ({householdAdults}{' '}
+                    = <strong>{formatPlanMoney(parsedBudgetWeeklyNum * 2, activeCurrencySymbol)}</strong>{' '}
+                    total budget over <strong>14 days</strong> ({householdAdults}{' '}
                     {householdAdults === 1 ? 'person' : 'people'})
                   </div>
                 </div>
@@ -4229,25 +4800,62 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         <div id="pro-results-workbench" className="space-y-6">
           {/* BUDGET, SAVINGS & DOWNLOAD CENTRE SUMMARY BAR */}
           <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-xs">
+            {/* Active Regional Area & Cut Quality Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-slate-700">
+                <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>
+                  Local Schedule Area: <strong>{activeLocationDisplayLabel}</strong> (
+                  <span className="font-mono font-bold">{activeCurrencyCode}</span>)
+                </span>
+              </div>
+              {dietaryType === 'meat_eater' && (
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="workbench-meat-cut-quality"
+                    className="font-semibold text-slate-600 whitespace-nowrap"
+                  >
+                    Meat Cut Quality:
+                  </label>
+                  <select
+                    id="workbench-meat-cut-quality"
+                    value={meatQualityTier}
+                    disabled={isGeneratingPlan}
+                    onChange={(e) =>
+                      void handleChangeMeatQualityInResults(e.target.value as MeatQualityTier)
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 cursor-pointer"
+                  >
+                    {MEAT_QUALITY_TIERS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.shortLabel} ({t.badgeText})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-xs font-semibold text-slate-500">Your Weekly Budget</div>
                 <div className="font-mono tabular-nums text-xl font-extrabold text-slate-900 mt-1">
-                  £{generatedPlan.weeklyBudgetGbp.toFixed(2)}
+                  {formatPlanMoney(generatedPlan.weeklyBudgetGbp, activeCurrencySymbol)}
                 </div>
                 <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  £{generatedPlan.fourteenDayBudgetGbp.toFixed(2)} / 14 days
+                  {formatPlanMoney(generatedPlan.fourteenDayBudgetGbp, activeCurrencySymbol)} / 14
+                  days
                 </div>
               </div>
 
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-xs font-semibold text-slate-500">Week 1 Basket</div>
                 <div className="font-mono tabular-nums text-xl font-extrabold text-slate-900 mt-1">
-                  £{dynamicShoppingTotals.week1SpendGbp.toFixed(2)}
+                  {formatPlanMoney(dynamicShoppingTotals.week1SpendGbp, activeCurrencySymbol)}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
                   {dynamicShoppingTotals.checkedWeek1SavedGbp > 0
-                    ? `-£${dynamicShoppingTotals.checkedWeek1SavedGbp.toFixed(2)} owned in cupboard`
+                    ? `-${formatPlanMoney(dynamicShoppingTotals.checkedWeek1SavedGbp, activeCurrencySymbol)} owned in cupboard`
                     : 'Includes bulk staples'}
                 </div>
               </div>
@@ -4255,11 +4863,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-xs font-semibold text-slate-500">Week 2 Top-Up</div>
                 <div className="font-mono tabular-nums text-xl font-extrabold text-emerald-700 mt-1">
-                  £{dynamicShoppingTotals.week2SpendGbp.toFixed(2)}
+                  {formatPlanMoney(dynamicShoppingTotals.week2SpendGbp, activeCurrencySymbol)}
                 </div>
                 <div className="text-[11px] text-emerald-700 mt-0.5 font-mono tabular-nums">
                   {dynamicShoppingTotals.checkedWeek2SavedGbp > 0
-                    ? `-£${dynamicShoppingTotals.checkedWeek2SavedGbp.toFixed(2)} owned in cupboard`
+                    ? `-${formatPlanMoney(dynamicShoppingTotals.checkedWeek2SavedGbp, activeCurrencySymbol)} owned in cupboard`
                     : 'Carryover grains & tins'}
                 </div>
               </div>
@@ -4267,21 +4875,35 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-xs font-semibold text-slate-500">14-Day Total Spend</div>
                 <div className="font-mono tabular-nums text-xl font-extrabold text-slate-900 mt-1">
-                  £{dynamicShoppingTotals.total14DaySpendGbp.toFixed(2)}
+                  {formatPlanMoney(dynamicShoppingTotals.total14DaySpendGbp, activeCurrencySymbol)}
                 </div>
                 <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                  Avg £{(dynamicShoppingTotals.total14DaySpendGbp / 14).toFixed(2)} / day
+                  Avg{' '}
+                  {formatPlanMoney(
+                    dynamicShoppingTotals.total14DaySpendGbp / 14,
+                    activeCurrencySymbol
+                  )}{' '}
+                  / day
                 </div>
               </div>
 
               <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 col-span-2 lg:col-span-1">
                 <div className="text-xs font-bold text-emerald-900">Est. 14-Day Savings</div>
                 <div className="font-mono tabular-nums text-xl font-extrabold text-emerald-800 mt-1">
-                  £{dynamicShoppingTotals.estimated14DaySavingsGbp.toFixed(2)} (
-                  {dynamicShoppingTotals.savingsPercentage}%)
+                  {formatPlanMoney(
+                    dynamicShoppingTotals.estimated14DaySavingsGbp,
+                    activeCurrencySymbol
+                  )}{' '}
+                  ({dynamicShoppingTotals.savingsPercentage}%)
                 </div>
                 <div className="text-[11px] text-emerald-800 mt-0.5">
-                  vs £{generatedPlan.typicalUnplanned14DaySpendGbp.toFixed(0)} unplanned shop
+                  vs{' '}
+                  {formatPlanMoney(
+                    generatedPlan.typicalUnplanned14DaySpendGbp,
+                    activeCurrencySymbol,
+                    0
+                  )}{' '}
+                  unplanned shop
                 </div>
               </div>
             </div>
@@ -4299,8 +4921,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     type="text"
                     value={localAreaQuery}
                     onChange={(e) => setLocalAreaQuery(e.target.value)}
-                    placeholder="UK Postcode or Town (e.g. NN10)"
-                    className="pl-8 pr-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 w-52 bg-white"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchLocalCheapestStores();
+                      }
+                    }}
+                    placeholder="City, Suburb or Postcode (e.g. Sydney, Australia)"
+                    className="pl-8 pr-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 w-64 bg-white"
                   />
                 </div>
                 <button
@@ -4309,7 +4937,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   disabled={isDetectingGeo}
                   className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {isDetectingGeo ? 'Locating...' : 'Use My Area'}
+                  {isDetectingGeo ? 'Locating...' : 'Refresh My Location'}
                 </button>
                 <button
                   type="button"
@@ -4418,7 +5046,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     : 'bg-slate-950 text-amber-300'
                 }`}
               >
-                Save £
+                Save {activeCurrencySymbol}
               </span>
             </button>
             <button
@@ -4554,7 +5182,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
 
                         <div className="flex flex-wrap items-center gap-3">
                           <span className="font-mono tabular-nums text-xs font-extrabold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                            Est. Day Cost: £{day.dailyTotals.estimatedCostGbp.toFixed(2)}
+                            Est. Day Cost:{' '}
+                            {formatPlanMoney(
+                              day.dailyTotals.estimatedCostGbp,
+                              activeCurrencySymbol
+                            )}
                           </span>
                         </div>
                       </div>
@@ -4620,7 +5252,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                                       {slot} · {meal.cuisineStyle}
                                     </span>
                                     <span className="font-mono tabular-nums text-xs font-bold text-emerald-700">
-                                      £{meal.estimatedCostPerServingGbp.toFixed(2)}
+                                      {formatPlanMoney(
+                                        meal.estimatedCostPerServingGbp,
+                                        activeCurrencySymbol
+                                      )}
                                     </span>
                                   </div>
 
@@ -4718,15 +5353,15 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                       [
                         {
                           id: 'week1',
-                          label: `Week 1 (£${dynamicShoppingTotals.week1SpendGbp.toFixed(2)})`,
+                          label: `Week 1 (${formatPlanMoney(dynamicShoppingTotals.week1SpendGbp, activeCurrencySymbol)})`,
                         },
                         {
                           id: 'week2',
-                          label: `Week 2 (£${dynamicShoppingTotals.week2SpendGbp.toFixed(2)})`,
+                          label: `Week 2 (${formatPlanMoney(dynamicShoppingTotals.week2SpendGbp, activeCurrencySymbol)})`,
                         },
                         {
                           id: 'both',
-                          label: `All 14 Days (£${dynamicShoppingTotals.total14DaySpendGbp.toFixed(2)})`,
+                          label: `All 14 Days (${formatPlanMoney(dynamicShoppingTotals.total14DaySpendGbp, activeCurrencySymbol)})`,
                         },
                       ] as const
                     ).map((f) => (
@@ -4755,15 +5390,15 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     <span className="text-xs font-mono tabular-nums text-slate-700">
                       {shoppingCategoryFilter === 'all' ? 'Adjusted Shopping Total:' : 'Filtered Unchecked Spend:'}{' '}
                       <strong className="text-emerald-800">
-                        £{filteredRemainingSpendGbp.toFixed(2)}
+                        {formatPlanMoney(filteredRemainingSpendGbp, activeCurrencySymbol)}
                       </strong>
                       {herbsShoppingSummary.checkedHerbsCost > 0 &&
                         shoppingCategoryFilter !== 'exclude_herbs' &&
                         shoppingWeekFilter !== 'week2' && (
                           <span className="text-slate-500">
                             {' '}
-                            · -£{herbsShoppingSummary.checkedHerbsCost.toFixed(2)} herbs &amp;
-                            spices in cupboard
+                            · -{formatPlanMoney(herbsShoppingSummary.checkedHerbsCost, activeCurrencySymbol)}{' '}
+                            herbs &amp; spices in cupboard
                           </span>
                         )}
                     </span>
@@ -4856,13 +5491,16 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         </strong>{' '}
                         {herbsShoppingSummary.totalHerbsCount} seasonings required ·{' '}
                         <strong className="font-mono tabular-nums text-emerald-900">
-                          £{herbsShoppingSummary.uncheckedHerbsCost.toFixed(2)}
+                          {formatPlanMoney(
+                            herbsShoppingSummary.uncheckedHerbsCost,
+                            activeCurrencySymbol
+                          )}
                         </strong>{' '}
                         to buy ({herbsShoppingSummary.checkedHerbsCount}/
                         {herbsShoppingSummary.totalHerbsCount} ticked in cupboard
                         {herbsShoppingSummary.checkedHerbsCost > 0
-                          ? ` · -£${herbsShoppingSummary.checkedHerbsCost.toFixed(2)} deducted from weekly total`
-                          : ` · £${herbsShoppingSummary.totalHerbsCost.toFixed(2)} if buying all jars`}
+                          ? ` · -${formatPlanMoney(herbsShoppingSummary.checkedHerbsCost, activeCurrencySymbol)} deducted from weekly total`
+                          : ` · ${formatPlanMoney(herbsShoppingSummary.totalHerbsCost, activeCurrencySymbol)} if buying all jars`}
                         ).
                       </div>
                       <div className="flex items-center gap-2">
@@ -4896,9 +5534,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                 {shoppingWeekFilter === 'week2' && shoppingCategoryFilter === 'herbs_only' && (
                   <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-950">
                     <span>
-                      <strong>£0.00 Week 2 Herb &amp; Spice Spend:</strong> All{' '}
-                      {herbsShoppingSummary.totalHerbsCount} herb &amp; spice jars from Week 1 carry
-                      over into Week 2 with plenty remaining.
+                      <strong>
+                        {formatPlanMoney(0, activeCurrencySymbol)} Week 2 Herb &amp; Spice Spend:
+                      </strong>{' '}
+                      All {herbsShoppingSummary.totalHerbsCount} herb &amp; spice jars from Week 1
+                      carry over into Week 2 with plenty remaining.
                     </span>
                     <button
                       type="button"
@@ -4953,11 +5593,13 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                           {formatShoppingCategoryLabel(cat)} ({items.length})
                         </h4>
                         <span className="text-xs font-mono tabular-nums font-semibold text-slate-600">
-                          Category Subtotal: £{categorySubtotal.toFixed(2)}
+                          Category Subtotal:{' '}
+                          {formatPlanMoney(categorySubtotal, activeCurrencySymbol)}
                           {categoryOwnedDeduction > 0 && (
                             <span className="text-emerald-700">
                               {' '}
-                              (-£{categoryOwnedDeduction.toFixed(2)} owned)
+                              (-{formatPlanMoney(categoryOwnedDeduction, activeCurrencySymbol)}{' '}
+                              owned)
                             </span>
                           )}
                         </span>
@@ -5025,17 +5667,19 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                                 {checked ? (
                                   <>
                                     <div className="text-sm font-extrabold text-emerald-700">
-                                      £0.00
+                                      {formatPlanMoney(0, activeCurrencySymbol)}
                                     </div>
                                     <div className="text-[11px] text-slate-500">
-                                      <span className="line-through">£{cost.toFixed(2)}</span> · In
-                                      cupboard
+                                      <span className="line-through">
+                                        {formatPlanMoney(cost, activeCurrencySymbol)}
+                                      </span>{' '}
+                                      · In cupboard
                                     </div>
                                   </>
                                 ) : (
                                   <>
                                     <div className="text-sm font-extrabold text-slate-900">
-                                      £{cost.toFixed(2)}
+                                      {formatPlanMoney(cost, activeCurrencySymbol)}
                                     </div>
                                     <div className="text-[11px] text-slate-500">
                                       {qty}× {isHerbsSection ? 'jar' : 'pack'}
@@ -5094,17 +5738,43 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   </h3>
                   <p className="text-xs text-slate-600">
                     Comparing every ingredient in your 14-day meal plan across supermarkets near{' '}
-                    <strong>{storeComparison?.locationLabel || localAreaQuery}</strong>.
+                    <strong>
+                      {storeComparison?.locationLabel || activeLocationDisplayLabel}
+                    </strong>{' '}
+                    ({activeCurrencyCode}).
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {dietaryType === 'meat_eater' && (
+                    <select
+                      aria-label="Meat Cut Quality"
+                      value={meatQualityTier}
+                      disabled={isGeneratingPlan || isSearchingStores}
+                      onChange={(e) =>
+                        void handleChangeMeatQualityInResults(e.target.value as MeatQualityTier)
+                      }
+                      className="px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900 cursor-pointer"
+                    >
+                      {MEAT_QUALITY_TIERS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <input
                     type="text"
                     value={localAreaQuery}
                     onChange={(e) => setLocalAreaQuery(e.target.value)}
-                    placeholder="Enter UK Postcode or Town"
-                    className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 w-48"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchLocalCheapestStores();
+                      }
+                    }}
+                    placeholder="City, Suburb or Postcode (e.g. Sydney, Australia)"
+                    className="px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 w-56"
                   />
                   <button
                     type="button"
@@ -5131,7 +5801,8 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                 <div className="py-12 text-center space-y-2">
                   <Loader2 className="w-7 h-7 animate-spin text-slate-900 mx-auto" />
                   <p className="text-sm font-semibold text-slate-700">
-                    Searching local supermarkets and calculating basket totals for {localAreaQuery}...
+                    Searching local supermarkets and calculating basket totals for{' '}
+                    {localAreaQuery || activeLocationDisplayLabel}...
                   </p>
                 </div>
               ) : storeComparison ? (
@@ -5141,6 +5812,15 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     <div className="space-y-1">
                       <div className="text-xs font-bold uppercase tracking-wider text-emerald-900">
                         Best Local Basket Strategy · {storeComparison.locationLabel}
+                        {dietaryType === 'meat_eater' && (
+                          <span className="ml-2 font-mono text-[11px] text-emerald-800">
+                            ·{' '}
+                            {MEAT_QUALITY_TIERS.find(
+                              (t) =>
+                                t.id === (storeComparison.meatQualityTier || meatQualityTier)
+                            )?.shortLabel || 'Everyday Value'}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs sm:text-sm text-emerald-950">
                         {storeComparison.smartSplitShopSummary}
@@ -5149,10 +5829,29 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     <div className="text-right font-mono tabular-nums shrink-0">
                       <div className="text-xs text-emerald-800">Split-Shop Week 1</div>
                       <div className="text-xl font-extrabold text-emerald-950">
-                        £{storeComparison.smartSplitShopWeekGbp.toFixed(2)}
+                        {formatPlanMoney(
+                          storeComparison.smartSplitShopWeekGbp,
+                          storeComparison.currencySymbol || activeCurrencySymbol
+                        )}
                       </div>
                     </div>
                   </div>
+
+                  {/* Regional Stocked Produce & Meat Cut Assumptions */}
+                  {storeComparison.localProduceAssumptions &&
+                    storeComparison.localProduceAssumptions.length > 0 && (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                          Local Supermarket Produce &amp; Cut Assumptions (
+                          {storeComparison.locationLabel})
+                        </div>
+                        <ul className="space-y-1 text-xs text-slate-700">
+                          {storeComparison.localProduceAssumptions.map((note, nIdx) => (
+                            <li key={nIdx}>• {note}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
                   {/* Store Ranking Cards (Clickable to view & download single-supermarket shopping list) */}
                   <div className="space-y-2">
@@ -5174,6 +5873,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                       {storeComparison.stores.map((st, idx) => {
                         const isSelectedStore = selectedStoreForList === st.storeName;
+                        const storeSym = storeComparison.currencySymbol || activeCurrencySymbol;
                         return (
                           <button
                             key={st.storeName}
@@ -5205,7 +5905,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                               </div>
                               <div className="text-right font-mono tabular-nums shrink-0">
                                 <div className="text-base font-extrabold text-slate-900">
-                                  £{st.week1BasketGbp.toFixed(2)}
+                                  {formatPlanMoney(st.week1BasketGbp, storeSym)}
                                 </div>
                                 <div className="text-[11px] text-slate-500">Week 1</div>
                               </div>
@@ -5213,14 +5913,26 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
 
                             <div className="flex items-center justify-between text-xs font-mono tabular-nums pt-2 border-t border-slate-200/80">
                               <span className="text-slate-600">
-                                14-Day Total: <strong>£{st.fourteenDayBasketGbp.toFixed(2)}</strong>
+                                14-Day Total:{' '}
+                                <strong>{formatPlanMoney(st.fourteenDayBasketGbp, storeSym)}</strong>
                               </span>
                               {st.vsAverageSavingGbp > 0 && (
                                 <span className="text-emerald-700 font-bold">
-                                  Saves £{st.vsAverageSavingGbp.toFixed(2)}
+                                  Saves {formatPlanMoney(st.vsAverageSavingGbp, storeSym)}
                                 </span>
                               )}
                             </div>
+
+                            {st.stockedProduceAssumptions &&
+                              st.stockedProduceAssumptions.length > 0 && (
+                                <div className="text-[11px] text-slate-600 space-y-0.5 pt-1 border-t border-slate-100">
+                                  {st.stockedProduceAssumptions.slice(0, 2).map((line, lIdx) => (
+                                    <div key={lIdx} className="truncate">
+                                      • {line}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
 
                             <div className="flex items-center justify-between gap-2">
                               <p className="text-[11px] text-slate-600 line-clamp-1">
@@ -5243,6 +5955,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   {/* Single Selected Supermarket Shopping List OR Multi-Supermarket Comparison Breakdown */}
                   {selectedStoreForList ? (
                     (() => {
+                      const storeSym = storeComparison.currencySymbol || activeCurrencySymbol;
                       const activeStoreObj =
                         storeComparison.stores.find((s) => s.storeName === selectedStoreForList) ||
                         null;
@@ -5288,7 +6001,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                                 </h4>
                                 <p className="text-xs text-slate-600">
                                   {activeStoreObj
-                                    ? `${activeStoreObj.branchSummary} · Est. Week 1: £${activeStoreObj.week1BasketGbp.toFixed(2)} · 14-Day: £${activeStoreObj.fourteenDayBasketGbp.toFixed(2)}`
+                                    ? `${activeStoreObj.branchSummary} · Est. Week 1: ${formatPlanMoney(activeStoreObj.week1BasketGbp, storeSym)} · 14-Day: ${formatPlanMoney(activeStoreObj.fourteenDayBasketGbp, storeSym)}`
                                     : `Tailored shopping list for ${selectedStoreForList}`}
                                 </p>
                               </div>
@@ -5380,10 +6093,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                                       {row.week2Qty}x
                                     </td>
                                     <td className="p-2.5 font-mono tabular-nums text-right font-semibold text-slate-800">
-                                      £{row.unitPrice.toFixed(2)}
+                                      {formatPlanMoney(row.unitPrice, storeSym)}
                                     </td>
                                     <td className="p-2.5 font-mono tabular-nums text-right font-extrabold text-emerald-800">
-                                      £{row.week1Subtotal.toFixed(2)}
+                                      {formatPlanMoney(row.week1Subtotal, storeSym)}
                                     </td>
                                   </tr>
                                 ))}
@@ -5437,35 +6150,41 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
-                            {storeComparison.ingredientPrices.map((row, rIdx) => (
-                              <tr key={rIdx} className="hover:bg-slate-50">
-                                <td className="p-2.5 font-semibold text-slate-900">
-                                  {row.ingredientName}{' '}
-                                  <span className="font-normal text-slate-500">
-                                    ({row.packSizeLabel})
-                                  </span>
-                                </td>
-                                <td className="p-2.5 font-bold text-emerald-800">
-                                  {row.cheapestStore} (£{row.cheapestPriceGbp.toFixed(2)})
-                                </td>
-                                {storeComparison.stores.map((s) => {
-                                  const val = row.pricesByStore[s.storeName] || row.cheapestPriceGbp;
-                                  const isLowest = val <= row.cheapestPriceGbp + 0.005;
-                                  return (
-                                    <td
-                                      key={s.storeName}
-                                      className={`p-2.5 font-mono tabular-nums text-right ${
-                                        isLowest
-                                          ? 'font-extrabold text-emerald-700 bg-emerald-50/50'
-                                          : 'text-slate-700'
-                                      }`}
-                                    >
-                                      £{val.toFixed(2)}
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            ))}
+                            {storeComparison.ingredientPrices.map((row, rIdx) => {
+                              const storeSym =
+                                storeComparison.currencySymbol || activeCurrencySymbol;
+                              return (
+                                <tr key={rIdx} className="hover:bg-slate-50">
+                                  <td className="p-2.5 font-semibold text-slate-900">
+                                    {row.ingredientName}{' '}
+                                    <span className="font-normal text-slate-500">
+                                      ({row.packSizeLabel})
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 font-bold text-emerald-800">
+                                    {row.cheapestStore} (
+                                    {formatPlanMoney(row.cheapestPriceGbp, storeSym)})
+                                  </td>
+                                  {storeComparison.stores.map((s) => {
+                                    const val =
+                                      row.pricesByStore[s.storeName] || row.cheapestPriceGbp;
+                                    const isLowest = val <= row.cheapestPriceGbp + 0.005;
+                                    return (
+                                      <td
+                                        key={s.storeName}
+                                        className={`p-2.5 font-mono tabular-nums text-right ${
+                                          isLowest
+                                            ? 'font-extrabold text-emerald-700 bg-emerald-50/50'
+                                            : 'text-slate-700'
+                                        }`}
+                                      >
+                                        {formatPlanMoney(val, storeSym)}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -5538,7 +6257,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         {rec.slot} · {rec.cuisineStyle}
                       </span>
                       <span className="font-mono tabular-nums font-bold text-emerald-700">
-                        £{rec.estimatedCostPerServingGbp.toFixed(2)} / serving
+                        {formatPlanMoney(
+                          rec.estimatedCostPerServingGbp,
+                          rec.currencySymbol || activeCurrencySymbol
+                        )}{' '}
+                        / serving
                       </span>
                     </div>
                     <h4 className="text-sm font-bold text-slate-900">{rec.title}</h4>
@@ -5717,9 +6440,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   </div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
-                  <div className="text-[10px] uppercase text-emerald-800 font-bold">Portion £</div>
+                  <div className="text-[10px] uppercase text-emerald-800 font-bold">
+                    Portion {activeCurrencySymbol}
+                  </div>
                   <div className="font-mono tabular-nums text-sm font-extrabold text-emerald-800">
-                    £{activeModalRecipe.estimatedCostPerServingGbp.toFixed(2)}
+                    {formatPlanMoney(
+                      activeModalRecipe.estimatedCostPerServingGbp,
+                      activeCurrencySymbol
+                    )}
                   </div>
                 </div>
               </div>
@@ -5824,7 +6552,9 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
 
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     <label className="block">
-                      <span className="text-[11px] font-semibold text-slate-600">Cost (£)</span>
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        Cost ({activeCurrencySymbol})
+                      </span>
                       <input
                         type="number"
                         step="0.05"
@@ -5940,7 +6670,8 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                             >
                               <span className="font-semibold text-slate-900">{ing.name}</span>
                               <span className="font-mono tabular-nums text-slate-600">
-                                {ing.quantityLabel} · £{ing.estimatedPortionCostGbp.toFixed(2)}
+                                {ing.quantityLabel} ·{' '}
+                                {formatPlanMoney(ing.estimatedPortionCostGbp, activeCurrencySymbol)}
                               </span>
                             </div>
                           ))}
@@ -5965,7 +6696,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                               >
                                 <span className="font-semibold text-slate-900">{ing.name}</span>
                                 <span className="font-mono tabular-nums text-slate-600">
-                                  {ing.quantityLabel} · £{ing.estimatedPortionCostGbp.toFixed(2)}
+                                  {ing.quantityLabel} ·{' '}
+                                  {formatPlanMoney(
+                                    ing.estimatedPortionCostGbp,
+                                    activeCurrencySymbol
+                                  )}
                                 </span>
                               </div>
                             ))}

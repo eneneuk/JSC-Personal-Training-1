@@ -11,6 +11,72 @@ export type CuisinePreferenceLevel = 'high' | 'medium' | 'occasional';
 
 export type MeatPreferenceLevel = 'primary' | 'regular' | 'occasional';
 
+export type MeatQualityTier = 'standard' | 'butcher_choice' | 'premium_artisan';
+
+export interface MeatQualityTierSpec {
+  id: MeatQualityTier;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  multiplier: number;
+  badgeText: string;
+}
+
+export const MEAT_QUALITY_TIERS: MeatQualityTierSpec[] = [
+  {
+    id: 'standard',
+    label: 'Value & Everyday Cuts',
+    shortLabel: 'Everyday Value',
+    subtitle: 'Standard supermarket packs & saver proteins for lowest weekly cost',
+    multiplier: 1.0,
+    badgeText: '1.0× Baseline',
+  },
+  {
+    id: 'butcher_choice',
+    label: "Butcher's Choice · Free-Range & Grass-Fed",
+    shortLabel: 'Free-Range & Grass-Fed',
+    subtitle: 'Higher-welfare free-range poultry, grass-fed beef/lamb & sustainable fish',
+    multiplier: 1.32,
+    badgeText: '+32% Quality',
+  },
+  {
+    id: 'premium_artisan',
+    label: 'Premium Artisan · Organic & Dry-Aged',
+    shortLabel: 'Organic & Dry-Aged',
+    subtitle: 'Certified organic, pasture-raised heritage cuts, aged steaks & wild-caught seafood',
+    multiplier: 1.68,
+    badgeText: '+68% Prime',
+  },
+];
+
+export interface PlannerLocationContext {
+  permissionState: 'prompt' | 'granted' | 'denied' | 'manual';
+  sourceMode: 'geolocation' | 'manual' | 'default';
+  latitude?: number;
+  longitude?: number;
+  locationQuery: string;
+  displayLabel: string;
+  city?: string;
+  region?: string;
+  countryCode?: string;
+  countryName?: string;
+  currencyCode: string;
+  currencySymbol: string;
+  fxPerGbp: number;
+  typicalSupermarkets?: string[];
+  savedIpHash?: string;
+  savedAtIso?: string;
+}
+
+export function formatPlanMoney(
+  amount: number,
+  currencySymbol = '£',
+  decimals = 2
+): string {
+  const safeVal = Number.isFinite(amount) ? amount : 0;
+  return `${currencySymbol}${safeVal.toFixed(decimals)}`;
+}
+
 export interface CuisineStylePreference {
   styleId: string;
   label: string;
@@ -43,6 +109,8 @@ export interface ProQuestionnaireInput {
   customExclusionsText: string;
   cuisinePreferences: CuisineStylePreference[];
   meatPreferences: MeatCutPreference[];
+  meatQualityTier?: MeatQualityTier;
+  plannerLocation?: PlannerLocationContext;
   householdAdults: number;
 }
 
@@ -106,6 +174,13 @@ export interface ProStage1Interpretation {
   meatStrategySummary: string;
   suggestedBudgetTiers: ProBudgetTierSuggestion[];
   recommendedWeeklyBudgetGbp: number;
+  currencyCode?: string;
+  currencySymbol?: string;
+  fxPerGbp?: number;
+  locationLabel?: string;
+  countryCode?: string;
+  meatQualityTier?: MeatQualityTier;
+  localSupermarketAssumptions?: string[];
   usedLiveAi: boolean;
 }
 
@@ -207,6 +282,13 @@ export interface ProGeneratedMealPlan {
   savingsPercentage: number;
   withinBudget: boolean;
   budgetSummaryNote: string;
+  currencyCode?: string;
+  currencySymbol?: string;
+  fxPerGbp?: number;
+  locationLabel?: string;
+  countryCode?: string;
+  meatQualityTier?: MeatQualityTier;
+  localSupermarketAssumptions?: string[];
   hydrationPlan: {
     dailyWaterLitres: number;
     dailyGlasses250ml: number;
@@ -222,7 +304,12 @@ export interface ProGeneratedMealPlan {
 
 export interface LocalStoreBasketComparison {
   storeName: string;
-  storeTier: 'Value Discounter' | 'Big Four Supermarket' | 'Local Superstore';
+  storeTier:
+    | 'Value Discounter'
+    | 'Big Four Supermarket'
+    | 'Local Superstore'
+    | 'Fresh Market & Independent'
+    | 'Clubcard / Premium Grocer';
   branchSummary: string;
   distanceNote: string;
   week1BasketGbp: number;
@@ -230,6 +317,7 @@ export interface LocalStoreBasketComparison {
   vsAverageSavingGbp: number;
   matchedItemsCount: number;
   highlightStrengths: string;
+  stockedProduceAssumptions?: string[];
 }
 
 export interface IngredientStorePriceRow {
@@ -248,6 +336,11 @@ export interface GroundingWebSource {
 
 export interface LocalStoreSearchResponse {
   locationLabel: string;
+  countryCode?: string;
+  currencyCode?: string;
+  currencySymbol?: string;
+  fxPerGbp?: number;
+  meatQualityTier?: MeatQualityTier;
   searchedAtIso: string;
   cheapestSingleStore: string;
   cheapestSingleStoreWeekGbp: number;
@@ -257,6 +350,7 @@ export interface LocalStoreSearchResponse {
   stores: LocalStoreBasketComparison[];
   ingredientPrices: IngredientStorePriceRow[];
   localMoneySavingTips: string[];
+  localProduceAssumptions?: string[];
   groundingSources: GroundingWebSource[];
   usedLiveAi: boolean;
 }
@@ -265,6 +359,7 @@ export interface SavedProRecipeEntry extends ProMealRecipe {
   savedAtIso: string;
   sourceGoalLabel: string;
   dietaryType: ProDietaryType;
+  currencySymbol?: string;
 }
 
 export const PRO_FITNESS_GOALS: Array<{

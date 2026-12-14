@@ -1,5 +1,7 @@
 import ExcelJS from 'exceljs';
 import {
+  MEAT_QUALITY_TIERS,
+  formatPlanMoney,
   formatShoppingCategoryLabel,
   type LocalStoreSearchResponse,
   type ProGeneratedMealPlan,
@@ -33,6 +35,13 @@ export function downloadMealPlanAndRecipesHtml(
   questionnaire: ProQuestionnaireInput,
   storeComparison?: LocalStoreSearchResponse | null
 ): void {
+  const sym = plan.currencySymbol || storeComparison?.currencySymbol || '£';
+  const currCode = plan.currencyCode || storeComparison?.currencyCode || 'GBP';
+  const areaLabel = plan.locationLabel || storeComparison?.locationLabel || 'Local Area';
+  const tierSpec = MEAT_QUALITY_TIERS.find(
+    (t) => t.id === (plan.meatQualityTier || questionnaire.meatQualityTier || 'standard')
+  );
+
   const uniqueRecipesMap = new Map<string, ProGeneratedMealPlan['days'][number]['meals']['Breakfast']>();
   for (const day of plan.days) {
     (['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const).forEach((slot) => {
@@ -80,22 +89,27 @@ export function downloadMealPlanAndRecipesHtml(
     <div class="meta">
       14-Day Budgeted Meal Planner, Weekly Shopping List &amp; Full Recipe Guide ·
       Generated: <strong>${escapeHtml(formatDateDdMmYyyy(plan.generatedAtIso || new Date()))}</strong> ·
-      Diet: <strong>${escapeHtml(questionnaire.dietaryType.replace('_', ' ').toUpperCase())}</strong> ·
+      Area: <strong>${escapeHtml(areaLabel)} (${escapeHtml(currCode)})</strong> ·
+      Diet: <strong>${escapeHtml(questionnaire.dietaryType.replace('_', ' ').toUpperCase())}</strong>${
+        questionnaire.dietaryType === 'meat_eater' && tierSpec
+          ? ` · Cut Quality: <strong>${escapeHtml(tierSpec.shortLabel)}</strong>`
+          : ''
+      } ·
       Household: <strong>${plan.householdAdults} Adult${plan.householdAdults > 1 ? 's' : ''}</strong>
     </div>
 
     <div class="grid-3">
       <div class="stat">
         <div class="stat-label">Weekly Food Budget</div>
-        <div class="stat-val">£${plan.weeklyBudgetGbp.toFixed(2)} / wk</div>
+        <div class="stat-val">${escapeHtml(formatPlanMoney(plan.weeklyBudgetGbp, sym))} / wk</div>
       </div>
       <div class="stat">
         <div class="stat-label">Week 1 / Week 2 Spend</div>
-        <div class="stat-val">£${plan.week1EstimatedSpendGbp.toFixed(2)} / £${plan.week2EstimatedSpendGbp.toFixed(2)}</div>
+        <div class="stat-val">${escapeHtml(formatPlanMoney(plan.week1EstimatedSpendGbp, sym))} / ${escapeHtml(formatPlanMoney(plan.week2EstimatedSpendGbp, sym))}</div>
       </div>
       <div class="stat">
         <div class="stat-label">14-Day Est. Savings</div>
-        <div class="stat-val">£${plan.estimated14DaySavingsGbp.toFixed(2)} (${plan.savingsPercentage}%)</div>
+        <div class="stat-val">${escapeHtml(formatPlanMoney(plan.estimated14DaySavingsGbp, sym))} (${plan.savingsPercentage}%)</div>
       </div>
     </div>
 
@@ -120,7 +134,7 @@ export function downloadMealPlanAndRecipesHtml(
           <td>${escapeHtml(d.meals.Lunch.title)}</td>
           <td>${escapeHtml(d.meals.Dinner.title)}</td>
           <td>${escapeHtml(d.meals.Snack.title)}</td>
-          <td class="num">${d.dailyTotals.caloriesKcal} kcal<br/>P:${d.dailyTotals.proteinGrams}g C:${d.dailyTotals.carbsGrams}g F:${d.dailyTotals.fatGrams}g<br/><strong>£${d.dailyTotals.estimatedCostGbp.toFixed(2)}</strong></td>
+          <td class="num">${d.dailyTotals.caloriesKcal} kcal<br/>P:${d.dailyTotals.proteinGrams}g C:${d.dailyTotals.carbsGrams}g F:${d.dailyTotals.fatGrams}g<br/><strong>${escapeHtml(formatPlanMoney(d.dailyTotals.estimatedCostGbp, sym))}</strong></td>
         </tr>`
           )
           .join('')}
@@ -149,9 +163,9 @@ export function downloadMealPlanAndRecipesHtml(
                 (item) => `<tr>
               <td><strong>${escapeHtml(item.name)}</strong></td>
               <td>${escapeHtml(item.packSizeLabel)}</td>
-              <td class="num">${item.week1Quantity}x (£${item.week1CostGbp.toFixed(2)})</td>
-              <td class="num">${item.week2Quantity}x (£${item.week2CostGbp.toFixed(2)})</td>
-              <td class="num"><strong>£${item.total14DayCostGbp.toFixed(2)}</strong></td>
+              <td class="num">${item.week1Quantity}x (${escapeHtml(formatPlanMoney(item.week1CostGbp, sym))})</td>
+              <td class="num">${item.week2Quantity}x (${escapeHtml(formatPlanMoney(item.week2CostGbp, sym))})</td>
+              <td class="num"><strong>${escapeHtml(formatPlanMoney(item.total14DayCostGbp, sym))}</strong></td>
               <td>${escapeHtml(item.bulkSavingNote)}</td>
             </tr>`
               )
@@ -180,9 +194,9 @@ export function downloadMealPlanAndRecipesHtml(
                 (s) => `<tr>
               <td><strong>${escapeHtml(s.storeName)}</strong></td>
               <td>${escapeHtml(s.branchSummary)} (${escapeHtml(s.distanceNote)})</td>
-              <td class="num">£${s.week1BasketGbp.toFixed(2)}</td>
-              <td class="num">£${s.fourteenDayBasketGbp.toFixed(2)}</td>
-              <td class="num">£${s.vsAverageSavingGbp.toFixed(2)}</td>
+              <td class="num">${escapeHtml(formatPlanMoney(s.week1BasketGbp, sym))}</td>
+              <td class="num">${escapeHtml(formatPlanMoney(s.fourteenDayBasketGbp, sym))}</td>
+              <td class="num">${escapeHtml(formatPlanMoney(s.vsAverageSavingGbp, sym))}</td>
             </tr>`
               )
               .join('')}
@@ -203,7 +217,7 @@ export function downloadMealPlanAndRecipesHtml(
         <h3>[${escapeHtml(r.slot)}] ${escapeHtml(r.title)}</h3>
         <div class="recipe-meta">
           Style: ${escapeHtml(r.cuisineStyle)} · Prep: ${r.prepMinutes}m · Cook: ${r.cookMinutes}m ·
-          Est. Cost: £${r.estimatedCostPerServingGbp.toFixed(2)}/serving ·
+          Est. Cost: ${escapeHtml(formatPlanMoney(r.estimatedCostPerServingGbp, sym))}/serving ·
           ${r.caloriesKcal} kcal (P: ${r.proteinGrams}g | C: ${r.carbsGrams}g | F: ${r.fatGrams}g | Fibre: ${r.fibreGrams}g)
         </div>
         <div style="font-size:12px;color:#047857;margin-bottom:8px;"><strong>Batch &amp; Cost Tip:</strong> ${escapeHtml(r.moneySavingTip)}</div>
@@ -212,7 +226,7 @@ export function downloadMealPlanAndRecipesHtml(
           ${r.ingredients
             .map(
               (ing) =>
-                `<li>${escapeHtml(ing.name)} — ${escapeHtml(ing.quantityLabel)} (£${ing.estimatedPortionCostGbp.toFixed(2)})</li>`
+                `<li>${escapeHtml(ing.name)} — ${escapeHtml(ing.quantityLabel)} (${escapeHtml(formatPlanMoney(ing.estimatedPortionCostGbp, sym))})</li>`
             )
             .join('')}
         </ul>
@@ -239,15 +253,17 @@ export function downloadMealPlanAndRecipesHtml(
 }
 
 export function downloadShoppingListCsv(plan: ProGeneratedMealPlan): void {
+  const sym = plan.currencySymbol || '£';
+  const currCode = plan.currencyCode || 'GBP';
   const headers = [
     'Category',
     'Ingredient',
     'Pack Size',
     'Week 1 Packs',
-    'Week 1 Cost (GBP)',
+    `Week 1 Cost (${currCode})`,
     'Week 2 Packs',
-    'Week 2 Cost (GBP)',
-    '14-Day Total Cost (GBP)',
+    `Week 2 Cost (${currCode})`,
+    `14-Day Total Cost (${currCode})`,
     'Meals Used In',
     'Money-Saving Note',
   ];
@@ -289,7 +305,7 @@ export function downloadShoppingListCsv(plan: ProGeneratedMealPlan): void {
       plan.weeklyBudgetGbp.toFixed(2),
       plan.fourteenDayBudgetGbp.toFixed(2),
       '',
-      `Estimated 14-Day Savings: £${plan.estimated14DaySavingsGbp.toFixed(2)} (${plan.savingsPercentage}%)`,
+      `Estimated 14-Day Savings: ${formatPlanMoney(plan.estimated14DaySavingsGbp, sym)} (${plan.savingsPercentage}%)`,
     ]
       .map(escapeCsvCell)
       .join(',')
@@ -321,16 +337,20 @@ export function downloadShoppingListCsv(plan: ProGeneratedMealPlan): void {
 }
 
 export function downloadPlainTextMealAndShoppingPack(plan: ProGeneratedMealPlan): void {
+  const sym = plan.currencySymbol || '£';
   const lines: string[] = [];
   lines.push('====================================================================');
   lines.push('JSC PT & PERFORMANCE — AI MEAL TRACKER PRO (14-DAY PLAN & SHOPPING)');
   lines.push('====================================================================');
-  lines.push(`Weekly Budget: £${plan.weeklyBudgetGbp.toFixed(2)} | 14-Day Budget: £${plan.fourteenDayBudgetGbp.toFixed(2)}`);
+  if (plan.locationLabel) {
+    lines.push(`Local Area: ${plan.locationLabel} (${plan.currencyCode || 'GBP'})`);
+  }
+  lines.push(`Weekly Budget: ${formatPlanMoney(plan.weeklyBudgetGbp, sym)} | 14-Day Budget: ${formatPlanMoney(plan.fourteenDayBudgetGbp, sym)}`);
   lines.push(
-    `Planned Spend: Week 1 £${plan.week1EstimatedSpendGbp.toFixed(2)} | Week 2 £${plan.week2EstimatedSpendGbp.toFixed(2)} | 14-Day Total £${plan.total14DaySpendGbp.toFixed(2)}`
+    `Planned Spend: Week 1 ${formatPlanMoney(plan.week1EstimatedSpendGbp, sym)} | Week 2 ${formatPlanMoney(plan.week2EstimatedSpendGbp, sym)} | 14-Day Total ${formatPlanMoney(plan.total14DaySpendGbp, sym)}`
   );
   lines.push(
-    `Estimated 14-Day Savings: £${plan.estimated14DaySavingsGbp.toFixed(2)} (${plan.savingsPercentage}% saved vs unplanned food shop)`
+    `Estimated 14-Day Savings: ${formatPlanMoney(plan.estimated14DaySavingsGbp, sym)} (${plan.savingsPercentage}% saved vs unplanned food shop)`
   );
   lines.push('');
   lines.push('--- WEEKLY SHOPPING LIST (MAIN INGREDIENTS) ---');
@@ -338,7 +358,7 @@ export function downloadPlainTextMealAndShoppingPack(plan: ProGeneratedMealPlan)
     .filter((item) => item.category !== 'Herbs & Spices')
     .forEach((item) => {
       lines.push(
-        `[ ] ${item.name} (${item.packSizeLabel}) — Wk1: ${item.week1Quantity}x (£${item.week1CostGbp.toFixed(2)}) | Wk2: ${item.week2Quantity}x (£${item.week2CostGbp.toFixed(2)}) | ${formatShoppingCategoryLabel(item.category)}`
+        `[ ] ${item.name} (${item.packSizeLabel}) — Wk1: ${item.week1Quantity}x (${formatPlanMoney(item.week1CostGbp, sym)}) | Wk2: ${item.week2Quantity}x (${formatPlanMoney(item.week2CostGbp, sym)}) | ${formatShoppingCategoryLabel(item.category)}`
       );
     });
   lines.push('');
@@ -347,14 +367,14 @@ export function downloadPlainTextMealAndShoppingPack(plan: ProGeneratedMealPlan)
     .filter((item) => item.category === 'Herbs & Spices')
     .forEach((item) => {
       lines.push(
-        `[ ] ${item.name} (${item.packSizeLabel}) — Wk1: ${item.week1Quantity}x (£${item.week1CostGbp.toFixed(2)}) | Used in ${item.usedInMealsCount} meals`
+        `[ ] ${item.name} (${item.packSizeLabel}) — Wk1: ${item.week1Quantity}x (${formatPlanMoney(item.week1CostGbp, sym)}) | Used in ${item.usedInMealsCount} meals`
       );
     });
   lines.push('');
   lines.push('--- 14-DAY MEAL PLANNER ---');
   plan.days.forEach((day) => {
     lines.push(
-      `${day.dayLabel} (${day.dailyTotals.caloriesKcal} kcal | P:${day.dailyTotals.proteinGrams}g C:${day.dailyTotals.carbsGrams}g F:${day.dailyTotals.fatGrams}g | £${day.dailyTotals.estimatedCostGbp.toFixed(2)})`
+      `${day.dayLabel} (${day.dailyTotals.caloriesKcal} kcal | P:${day.dailyTotals.proteinGrams}g C:${day.dailyTotals.carbsGrams}g F:${day.dailyTotals.fatGrams}g | ${formatPlanMoney(day.dailyTotals.estimatedCostGbp, sym)})`
     );
     lines.push(`  • Breakfast: ${day.meals.Breakfast.title}`);
     lines.push(`  • Lunch:     ${day.meals.Lunch.title}`);
@@ -436,6 +456,8 @@ export async function downloadSupermarketShoppingListXlsx(params: {
     return catCmp !== 0 ? catCmp : a.ingredientName.localeCompare(b.ingredientName);
   });
 
+  const sym = storeComparison.currencySymbol || plan.currencySymbol || '£';
+  const excelNumFmt = sym === '£' ? '£#,##0.00' : `"${sym.replace(/"/g, '')}"#,##0.00`;
   const storeColumns = activeStoreName ? [] : storeComparison.stores.map((s) => s.storeName);
 
   const baseHeaders = activeStoreName
@@ -446,9 +468,9 @@ export async function downloadSupermarketShoppingListXlsx(params: {
         'Pack Size',
         'Week 1 Packs',
         'Week 2 Packs',
-        `${activeStoreName} Pack Price (£)`,
-        'Week 1 Cost (£)',
-        '14-Day Cost (£)',
+        `${activeStoreName} Pack Price (${sym})`,
+        `Week 1 Cost (${sym})`,
+        `14-Day Cost (${sym})`,
         'Smart Saving Note',
       ]
     : [
@@ -459,10 +481,10 @@ export async function downloadSupermarketShoppingListXlsx(params: {
         'Week 1 Packs',
         'Week 2 Packs',
         'Cheapest Store',
-        'Best Pack Price (£)',
-        'Week 1 Best Cost (£)',
-        '14-Day Best Cost (£)',
-        ...storeColumns.map((name) => `${name} Pack (£)`),
+        `Best Pack Price (${sym})`,
+        `Week 1 Best Cost (${sym})`,
+        `14-Day Best Cost (${sym})`,
+        ...storeColumns.map((name) => `${name} Pack (${sym})`),
       ];
 
   const totalCols = baseHeaders.length;
@@ -509,17 +531,17 @@ export async function downloadSupermarketShoppingListXlsx(params: {
 
   sheet.getCell('D3').value = activeStoreName ? `${activeStoreName} Wk 1 Total` : 'Cheapest Wk 1 Total';
   sheet.getCell('D4').value = { formula: `SUM(H${dataStartRow}:H${dataEndRow})` };
-  sheet.getCell('D4').numFmt = '£#,##0.00';
+  sheet.getCell('D4').numFmt = excelNumFmt;
 
   sheet.getCell('E3').value = 'Wk 1 Left To Spend';
   sheet.getCell('E4').value = {
     formula: `SUMIF(A${dataStartRow}:A${dataEndRow},"☐ To Buy",H${dataStartRow}:H${dataEndRow})`,
   };
-  sheet.getCell('E4').numFmt = '£#,##0.00';
+  sheet.getCell('E4').numFmt = excelNumFmt;
 
   sheet.getCell('F3').value = activeStoreName ? `${activeStoreName} 14-Day` : 'Cheapest 14-Day';
   sheet.getCell('F4').value = { formula: `SUM(I${dataStartRow}:I${dataEndRow})` };
-  sheet.getCell('F4').numFmt = '£#,##0.00';
+  sheet.getCell('F4').numFmt = excelNumFmt;
 
   if (!activeStoreName) {
     // Comparison mode uses Col I for Wk1 Best Cost & Col J for 14-Day Best Cost
@@ -586,9 +608,9 @@ export async function downloadSupermarketShoppingListXlsx(params: {
         { formula: `(E${rowNum}+F${rowNum})*G${rowNum}` },
         item.bulkNote,
       ];
-      row.getCell(7).numFmt = '£#,##0.00';
-      row.getCell(8).numFmt = '£#,##0.00';
-      row.getCell(9).numFmt = '£#,##0.00';
+      row.getCell(7).numFmt = excelNumFmt;
+      row.getCell(8).numFmt = excelNumFmt;
+      row.getCell(9).numFmt = excelNumFmt;
     } else {
       row.values = [
         item.isChecked ? '☑ Collected' : '☐ To Buy',
@@ -605,11 +627,11 @@ export async function downloadSupermarketShoppingListXlsx(params: {
           Math.round(Number(item.pricesByStore[sName] ?? item.unitPrice ?? 0) * 100) / 100
         ),
       ];
-      row.getCell(8).numFmt = '£#,##0.00';
-      row.getCell(9).numFmt = '£#,##0.00';
-      row.getCell(10).numFmt = '£#,##0.00';
+      row.getCell(8).numFmt = excelNumFmt;
+      row.getCell(9).numFmt = excelNumFmt;
+      row.getCell(10).numFmt = excelNumFmt;
       for (let sc = 0; sc < storeColumns.length; sc++) {
-        row.getCell(11 + sc).numFmt = '£#,##0.00';
+        row.getCell(11 + sc).numFmt = excelNumFmt;
       }
     }
 
