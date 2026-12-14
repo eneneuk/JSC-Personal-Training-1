@@ -499,6 +499,107 @@ interface CachedStoreLocationData {
 const STORE_BRANCH_CACHE_TTL_MS = 30 * 60 * 1000;
 const storeBranchCacheByLocKey = new Map<string, CachedStoreLocationData>();
 
+function getTierAdjustedStoreMultiplier(
+  baseMultiplier: number,
+  storeTier: string,
+  meatQualityTier: MeatQualityTier,
+  isProteinItem: boolean
+): number {
+  if (!isProteinItem) return baseMultiplier;
+  const isDiscount = storeTier === 'Value Discounter';
+  const isPremium =
+    storeTier === 'Clubcard / Premium Grocer' || storeTier === 'Fresh Market & Independent';
+  if (meatQualityTier === 'standard') {
+    return isDiscount ? baseMultiplier * 0.96 : baseMultiplier;
+  }
+  if (meatQualityTier === 'butcher_choice') {
+    if (isDiscount) return baseMultiplier * 1.04;
+    if (isPremium) return baseMultiplier * 0.96;
+    return baseMultiplier * 0.97;
+  }
+  // premium_artisan: specialty & quality grocers offer competitive organic/dry-aged ranges
+  if (isDiscount) return baseMultiplier * 1.12;
+  if (isPremium) return baseMultiplier * 0.91;
+  return baseMultiplier * 0.99;
+}
+
+function computeCheapestStoreBasketBaseline(
+  items: Array<{
+    name: string;
+    category?: string;
+    week1Quantity: number;
+    week2Quantity: number;
+    week1CostGbp: number;
+  }>,
+  loc: ResolvedLocationProfile,
+  meatQualityTier: MeatQualityTier
+): {
+  storeName: string;
+  week1CostGbp: number;
+  fourteenDayCostGbp: number;
+  weeklyCostGbp: number;
+} {
+  const fx = loc.fxPerGbp || 1;
+  const supermarkets = loc.supermarkets || [];
+  if (supermarkets.length === 0 || items.length === 0) {
+    const raw14 = roundMoney(items.reduce((s, i) => s + (i.week1CostGbp || 0), 0));
+    return {
+      storeName: supermarkets[0]?.storeName || 'Local Supermarket',
+      week1CostGbp: raw14,
+      fourteenDayCostGbp: raw14,
+      weeklyCostGbp: roundMoney(raw14 / 2),
+    };
+  }
+
+  let best = {
+    storeName: supermarkets[0].storeName,
+    week1CostGbp: Number.POSITIVE_INFINITY,
+    fourteenDayCostGbp: Number.POSITIVE_INFINITY,
+    weeklyCostGbp: Number.POSITIVE_INFINITY,
+  };
+
+  supermarkets.forEach((spItem, sIdx) => {
+    let week1Basket = 0;
+    let week2Basket = 0;
+    items.forEach((item, idx) => {
+      const unitBase =
+        item.week1Quantity > 0
+          ? item.week1CostGbp / item.week1Quantity
+          : Math.max(roundMoney(0.65 * fx), item.week1CostGbp || roundMoney(1.25 * fx));
+      const isProteinItem =
+        item.category === 'Proteins & Meat' ||
+        /(chicken|turkey|beef|steak|sirloin|lamb|pork|salmon|cod|tuna|prawn|shrimp|fish|mince|fillet)/i.test(
+          item.name
+        );
+      const effectiveStoreMult = getTierAdjustedStoreMultiplier(
+        spItem.multiplier,
+        spItem.storeTier,
+        meatQualityTier,
+        isProteinItem
+      );
+      const itemJitter = (idx + sIdx) % 3 === 0 ? -0.025 : (idx + sIdx) % 3 === 1 ? 0.02 : 0;
+      const unitPrice = Math.max(
+        roundMoney(0.35 * fx),
+        roundMoney(unitBase * (effectiveStoreMult + itemJitter))
+      );
+      week1Basket += unitPrice * (item.week1Quantity || 1);
+      week2Basket += unitPrice * (item.week2Quantity || 0);
+    });
+    const w1 = roundMoney(week1Basket);
+    const total14 = roundMoney(week1Basket + week2Basket);
+    if (total14 < best.fourteenDayCostGbp) {
+      best = {
+        storeName: spItem.storeName,
+        week1CostGbp: w1,
+        fourteenDayCostGbp: total14,
+        weeklyCostGbp: roundMoney(total14 / 2),
+      };
+    }
+  });
+
+  return best;
+}
+
 function initPersistentDishImageCache(): void {
   try {
     fs.mkdirSync(DISH_IMAGE_CACHE_DIR, { recursive: true });
@@ -1594,6 +1695,7 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
       weeklyBudgetGbp?: number;
       variationSeed?: number;
       isBudgetRecalculation?: boolean;
+      useCheapestMinimumBudget?: boolean;
     };
     const isBudgetRecalculation = Boolean(body.isBudgetRecalculation);
 
@@ -1624,14 +1726,18 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
     const targets = computeTargetsFromQuestionnaire(q);
     const adults = q.householdAdults;
     const rawBudget = body.weeklyBudgetGbp ?? body.questionnaire?.weeklyBudgetGbp;
-    const minBudgetLocal = Math.max(20, Math.round(22 * fx));
+    const useCheapestMinimumBudget =
+      body.useCheapestMinimumBudget !== undefined
+        ? Boolean(body.useCheapestMinimumBudget)
+        : rawBudget === undefined;
+    const minBudgetLocal = Math.max(15, Math.round(15 * fx));
     const maxBudgetLocal = Math.round(600 * fx);
     const defaultBudgetLocal = Math.round(48 * adults * meatBudgetFactor * fx);
-    const weeklyBudgetGbp = Math.min(
+    let weeklyBudgetGbp = Math.min(
       maxBudgetLocal,
       Math.max(minBudgetLocal, roundMoney(Number(rawBudget) || defaultBudgetLocal))
     );
-    const fourteenDayBudgetGbp = roundMoney(weeklyBudgetGbp * 2);
+    let fourteenDayBudgetGbp = roundMoney(weeklyBudgetGbp * 2);
     const seedOffset = Math.max(0, Math.abs(Math.floor(Number(body.variationSeed) || 0)));
 
     const rotateArray = <T>(arr: T[], shift: number): T[] => {
@@ -1760,9 +1866,9 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
         return {
           id: mp.meatId,
           weight:
-            isPremium && perAdultWeeklyGbpEquiv < 40
+            isPremium && q.meatQualityTier === 'standard'
               ? Math.max(1, baseWeight - 1)
-              : isPremium && perAdultWeeklyGbpEquiv >= 62
+              : isPremium && q.meatQualityTier === 'premium_artisan'
                 ? baseWeight + 1
                 : baseWeight,
         };
@@ -2252,44 +2358,6 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
       };
     });
 
-    // Calibrate basket pack pricing dynamically to match the user's chosen weekly budget & cut tier
-    const uncalibrated14Day = rawShoppingList.reduce((s, item) => s + item.total14DayCostGbp, 0);
-    if (uncalibrated14Day > fourteenDayBudgetGbp * 0.98) {
-      const discountFactor = Math.max(0.62, (fourteenDayBudgetGbp * 0.94) / uncalibrated14Day);
-      rawShoppingList = rawShoppingList.map((item) => {
-        const w1 = roundMoney(item.week1CostGbp * discountFactor);
-        const w2 = roundMoney(item.week2CostGbp * discountFactor);
-        return {
-          ...item,
-          week1CostGbp: w1,
-          week2CostGbp: w2,
-          total14DayCostGbp: roundMoney(w1 + w2),
-          bulkSavingNote: `${item.bulkSavingNote} · ${loc.supermarkets[0]?.storeName || 'Value'} own-brand saver pricing applied`,
-        };
-      });
-    } else if (
-      uncalibrated14Day > 0 &&
-      uncalibrated14Day < fourteenDayBudgetGbp * 0.78 &&
-      (q.meatQualityTier === 'premium_artisan' || perAdultWeeklyGbpEquiv >= 62)
-    ) {
-      const upgradeFactor = Math.min(1.24, (fourteenDayBudgetGbp * 0.84) / uncalibrated14Day);
-      rawShoppingList = rawShoppingList.map((item) => {
-        const itemScale =
-          item.category === 'Proteins & Meat' || item.category === 'Fresh Produce'
-            ? upgradeFactor
-            : 1 + (upgradeFactor - 1) * 0.45;
-        const w1 = roundMoney(item.week1CostGbp * itemScale);
-        const w2 = roundMoney(item.week2CostGbp * itemScale);
-        return {
-          ...item,
-          week1CostGbp: w1,
-          week2CostGbp: w2,
-          total14DayCostGbp: roundMoney(w1 + w2),
-          bulkSavingNote: `${item.bulkSavingNote} · Organic / specialty local range calibrated`,
-        };
-      });
-    }
-
     const categoryOrder: IngredientCategory[] = [
       'Proteins & Meat',
       'Fresh Produce',
@@ -2303,6 +2371,18 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
       (a, b) => categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category)
     );
 
+    // Calculate true cheapest local supermarket minimum for these exact ingredients & cut quality
+    const cheapestBaseline = computeCheapestStoreBasketBaseline(
+      rawShoppingList,
+      loc,
+      q.meatQualityTier
+    );
+
+    if (useCheapestMinimumBudget) {
+      weeklyBudgetGbp = cheapestBaseline.weeklyCostGbp;
+      fourteenDayBudgetGbp = cheapestBaseline.fourteenDayCostGbp;
+    }
+
     const week1EstimatedSpendGbp = roundMoney(
       rawShoppingList.reduce((s, i) => s + i.week1CostGbp, 0)
     );
@@ -2315,12 +2395,12 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
       Math.max(total14DaySpendGbp * 1.34, 152 * adults * meatBudgetFactor * fx)
     );
     const estimated14DaySavingsGbp = roundMoney(
-      Math.max(12 * fx, typicalUnplanned14DaySpendGbp - total14DaySpendGbp)
+      Math.max(12 * fx, typicalUnplanned14DaySpendGbp - cheapestBaseline.fourteenDayCostGbp)
     );
     const savingsPercentage = Math.round(
       (estimated14DaySavingsGbp / typicalUnplanned14DaySpendGbp) * 100
     );
-    const withinBudget = total14DaySpendGbp <= fourteenDayBudgetGbp + 1.5 * fx;
+    const withinBudget = cheapestBaseline.fourteenDayCostGbp <= fourteenDayBudgetGbp + 0.5;
 
     const herbsCount = rawShoppingList.filter((i) => i.category === 'Herbs & Spices').length;
     const spiceTrimLow = Math.round(4 * fx);
@@ -2329,15 +2409,17 @@ Write concise, encouraging English tailored to ${loc.displayLabel} (use ${loc.cu
 
     let moneySavingTips = [
       `28 Distinct Weekly Meals, Shared Core Basket: Every breakfast, lunch, dinner, and snack in your 7-day rotation is a different dish, yet all ${rawShoppingList.length} shopping items (including ${herbsCount} herbs & spices) cross-use the same fresh packs suited to ${loc.displayLabel} supermarkets so nothing goes to waste.`,
-      `Cut Quality & Local Grocer Match (${MEAT_QUALITY_LABELS[q.meatQualityTier]}): Proteins and fresh produce are aligned with ${loc.localStoreSearchContextHint} so opened packs finish cleanly across 2–4 different cuisines.`,
+      `Cheapest Local Supermarket Minimum (${cheapestBaseline.storeName}): Buying these exact ${MEAT_QUALITY_LABELS[q.meatQualityTier]} ingredients at ${cheapestBaseline.storeName} costs ${formatMoneyText(cheapestBaseline.weeklyCostGbp, sym)}/wk (${formatMoneyText(cheapestBaseline.fourteenDayCostGbp, sym)} over 14 days).`,
       `Spice Rack Audit First: Tick off any of the ${herbsCount} Herbs & Spices jars you already own using the Shopping List category filter to trim ${sym}${spiceTrimLow}–${sym}${spiceTrimHigh} off Week 1 immediately.`,
       `Week 1 Storecupboard Carryover: Rolled oats, 1kg rice, wholewheat pasta, couscous, seeds, and spices bought in Week 1 (${formatMoneyText(week1EstimatedSpendGbp, sym)}) carry into Week 2 (${formatMoneyText(week2EstimatedSpendGbp, sym)}).`,
       `Tap Hydration Advantage: Hitting your ${targets.waterLitres.toFixed(1)}L daily water target with a reusable bottle replaces ${sym}${drinkSave14d}+ of convenience drinks across 14 days.`,
     ];
 
-    let budgetSummaryNote = withinBudget
-      ? `Planned 14-day spend in ${loc.displayLabel} (${formatMoneyText(total14DaySpendGbp, sym)}) sits ${formatMoneyText(Math.max(0, roundMoney(fourteenDayBudgetGbp - total14DaySpendGbp)), sym)} UNDER your ${formatMoneyText(fourteenDayBudgetGbp, sym)} 14-day budget (${formatMoneyText(weeklyBudgetGbp, sym)}/wk) with ${MEAT_QUALITY_LABELS[q.meatQualityTier]} cuts — saving an estimated ${formatMoneyText(estimated14DaySavingsGbp, sym)} (${savingsPercentage}%) vs unplanned food spend.`
-      : `Your ${formatMoneyText(weeklyBudgetGbp, sym)}/wk target is ultra-lean for ${adults} adult${adults > 1 ? 's' : ''} (${MEAT_QUALITY_LABELS[q.meatQualityTier]}) at ${targets.caloriesKcal} kcal/day — we cross-utilised pack sizes across 28 distinct weekly meals to average ${formatMoneyText(total14DaySpendGbp / 2, sym)}/wk (${formatMoneyText(total14DaySpendGbp, sym)} over 14 days). Compare ${loc.localStoreSearchContextHint} in Cheapest Local Stores to trim a further 8–14%!`;
+    let budgetSummaryNote = useCheapestMinimumBudget
+      ? `Your weekly budget is set to the minimum cost for these scheduled ${MEAT_QUALITY_LABELS[q.meatQualityTier]} ingredients at ${cheapestBaseline.storeName} (${formatMoneyText(cheapestBaseline.weeklyCostGbp, sym)}/wk · ${formatMoneyText(cheapestBaseline.fourteenDayCostGbp, sym)} over 14 days) — saving an estimated ${formatMoneyText(estimated14DaySavingsGbp, sym)} (${savingsPercentage}%) vs unplanned food spend.`
+      : withinBudget
+        ? `At ${cheapestBaseline.storeName}, your scheduled 14-day ingredients cost ${formatMoneyText(cheapestBaseline.weeklyCostGbp, sym)}/wk (${formatMoneyText(cheapestBaseline.fourteenDayCostGbp, sym)} / 14 days), sitting ${formatMoneyText(Math.max(0, roundMoney(fourteenDayBudgetGbp - cheapestBaseline.fourteenDayCostGbp)), sym)} under your ${formatMoneyText(weeklyBudgetGbp, sym)}/wk target.`
+        : `Your custom target (${formatMoneyText(weeklyBudgetGbp, sym)}/wk) is ${formatMoneyText(roundMoney(cheapestBaseline.weeklyCostGbp - weeklyBudgetGbp), sym)}/wk below the cheapest supermarket minimum (${cheapestBaseline.storeName} at ${formatMoneyText(cheapestBaseline.weeklyCostGbp, sym)}/wk) — review the meal-planner adjustments below to close the gap.`;
 
     let usedLiveAi = false;
     const ai = getAiClient();
@@ -2408,6 +2490,11 @@ Return 5 sharp, practical local supermarket money-saving & zero-waste tips tailo
       locationLabel: loc.displayLabel,
       countryCode: loc.countryCode,
       meatQualityTier: q.meatQualityTier,
+      cheapestSupermarketName: cheapestBaseline.storeName,
+      cheapestSupermarketWeeklyCostGbp: cheapestBaseline.weeklyCostGbp,
+      cheapestSupermarket14DayCostGbp: cheapestBaseline.fourteenDayCostGbp,
+      cheapestSupermarketWeek1CostGbp: cheapestBaseline.week1CostGbp,
+      isCustomBudgetOverride: !useCheapestMinimumBudget,
       localSupermarketAssumptions: loc.produceAssumptions,
       hydrationPlan: {
         dailyWaterLitres: targets.waterLitres,
@@ -2622,30 +2709,6 @@ ${branchTemplateLines}
       }
     }
 
-    // Store tier competitiveness shifts realistically by Meat Cut Quality tier
-    const getTierAdjustedStoreMultiplier = (
-      baseMultiplier: number,
-      storeTier: string,
-      isProteinItem: boolean
-    ): number => {
-      if (!isProteinItem) return baseMultiplier;
-      const isDiscount = storeTier === 'Value Discounter';
-      const isPremium =
-        storeTier === 'Clubcard / Premium Grocer' || storeTier === 'Fresh Market & Independent';
-      if (meatQualityTier === 'standard') {
-        return isDiscount ? baseMultiplier * 0.96 : baseMultiplier;
-      }
-      if (meatQualityTier === 'butcher_choice') {
-        if (isDiscount) return baseMultiplier * 1.04;
-        if (isPremium) return baseMultiplier * 0.96;
-        return baseMultiplier * 0.97;
-      }
-      // premium_artisan: specialty & quality grocers offer competitive organic/dry-aged ranges
-      if (isDiscount) return baseMultiplier * 1.12;
-      if (isPremium) return baseMultiplier * 0.91;
-      return baseMultiplier * 0.99;
-    };
-
     const ingredientPrices = items.map((item, idx) => {
       const unitBase =
         item.week1Quantity > 0
@@ -2681,6 +2744,7 @@ ${branchTemplateLines}
         const effectiveStoreMult = getTierAdjustedStoreMultiplier(
           spItem.multiplier,
           spItem.storeTier,
+          meatQualityTier,
           isProteinItem
         );
         const itemJitter = (idx + sIdx) % 3 === 0 ? -0.025 : (idx + sIdx) % 3 === 1 ? 0.02 : 0;

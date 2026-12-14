@@ -699,6 +699,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
   const [stage1Interpretation, setStage1Interpretation] =
     useState<ProStage1Interpretation | null>(null);
   const [weeklyBudgetInput, setWeeklyBudgetInput] = useState<string>('48');
+  const [isCustomBudgetOverride, setIsCustomBudgetOverride] = useState<boolean>(false);
+  const isCustomBudgetOverrideRef = useRef<boolean>(false);
+  useEffect(() => {
+    isCustomBudgetOverrideRef.current = isCustomBudgetOverride;
+  }, [isCustomBudgetOverride]);
   const [isGeneratingPlan, setIsGeneratingPlan] = useState<boolean>(false);
   const [generatedPlan, setGeneratedPlan] = useState<ProGeneratedMealPlan | null>(null);
   const [isQuestionnaireCollapsed, setIsQuestionnaireCollapsed] = useState<boolean>(false);
@@ -1879,21 +1884,53 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       setSelectedStoreForList((prev) =>
         prev && data.stores.some((s) => s.storeName === prev) ? prev : null
       );
+
+      // Sync Your Weekly Budget to exact cheapest local supermarket minimum unless user set a custom override
+      let syncedPlan = plan;
+      const cheapestStore = data.stores[0];
+      if (cheapestStore && Number.isFinite(cheapestStore.fourteenDayBasketGbp)) {
+        const exactMin14 = Math.round(cheapestStore.fourteenDayBasketGbp * 100) / 100;
+        const exactMinWeekly = Math.round((exactMin14 / 2) * 100) / 100;
+        if (!isCustomBudgetOverrideRef.current) {
+          syncedPlan = {
+            ...plan,
+            weeklyBudgetGbp: exactMinWeekly,
+            fourteenDayBudgetGbp: exactMin14,
+            cheapestSupermarketName: cheapestStore.storeName,
+            cheapestSupermarketWeeklyCostGbp: exactMinWeekly,
+            cheapestSupermarket14DayCostGbp: exactMin14,
+            cheapestSupermarketWeek1CostGbp: cheapestStore.week1BasketGbp,
+            withinBudget: true,
+          };
+          setGeneratedPlan(syncedPlan);
+          setWeeklyBudgetInput(exactMinWeekly.toFixed(2));
+        } else {
+          syncedPlan = {
+            ...plan,
+            cheapestSupermarketName: cheapestStore.storeName,
+            cheapestSupermarketWeeklyCostGbp: exactMinWeekly,
+            cheapestSupermarket14DayCostGbp: exactMin14,
+            cheapestSupermarketWeek1CostGbp: cheapestStore.week1BasketGbp,
+          };
+          setGeneratedPlan(syncedPlan);
+        }
+      }
+
       persistProWorkspace(
         stage1Interpretation,
-        plan,
+        syncedPlan,
         data,
-        String(plan.weeklyBudgetGbp),
+        String(syncedPlan.weeklyBudgetGbp),
         undefined,
         undefined,
         activeTier,
         locCtx
       );
       if (openStoresTab) {
-        const sym = data.currencySymbol || plan.currencySymbol || activeCurrencySymbol;
+        const sym = data.currencySymbol || syncedPlan.currencySymbol || activeCurrencySymbol;
         setStatusBanner({
           tone: 'emerald',
-          message: `Compared ${plan.shoppingList.length} ingredients across local supermarkets near ${data.locationLabel} — ${data.cheapestSingleStore} is cheapest at ${formatPlanMoney(data.cheapestSingleStoreWeekGbp, sym)} in Week 1.`,
+          message: `Compared ${syncedPlan.shoppingList.length} ingredients across local supermarkets near ${data.locationLabel} — ${data.cheapestSingleStore} is cheapest at ${formatPlanMoney(data.cheapestSingleStoreWeekGbp, sym)} in Week 1.`,
         });
       }
       return data;
@@ -1925,9 +1962,11 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       preserveActiveTab?: boolean;
       scrollOnComplete?: boolean;
       fastStoreRecalc?: boolean;
+      useCheapestMinimumBudget?: boolean;
     }
   ) => {
     const isBudgetRecalculation = Boolean(options?.isBudgetRecalculation);
+    const useCheapestMinimumBudget = options?.useCheapestMinimumBudget !== false;
     if (isPlannerLockedForAccess) {
       setStatusBanner({
         tone: 'amber',
@@ -1948,7 +1987,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     const effectiveLoc = options?.locationOverride || plannerLocation;
     const effectiveTier = options?.meatQualityOverride || meatQualityTier;
     const fx = effectiveLoc.fxPerGbp || activeFxPerGbp || 1;
-    const minBudgetLocal = Math.max(15, Math.round(22 * fx));
+    const minBudgetLocal = Math.max(15, Math.round(15 * fx));
     const parsedWeekly = Math.max(minBudgetLocal, Number(weeklyBudgetToUse) || Math.round(48 * fx));
     const activeInterpretation =
       interpretationOverride !== undefined ? interpretationOverride : stage1Interpretation;
@@ -1972,6 +2011,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           weeklyBudgetGbp: parsedWeekly,
           variationSeed: Date.now() % 10000,
           isBudgetRecalculation,
+          useCheapestMinimumBudget,
           quotaUserKey,
           userTier: effectiveQuotaTier,
         }),
@@ -2000,6 +2040,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         throw new Error(payload?.error || `Server returned ${response.status}`);
       }
       const plan = ensureHerbsAndSpicesInPlan(payload);
+      const effectivePlanWeekly = useCheapestMinimumBudget
+        ? plan.cheapestSupermarketWeeklyCostGbp || plan.weeklyBudgetGbp
+        : parsedWeekly;
+      if (useCheapestMinimumBudget) {
+        setIsCustomBudgetOverride(false);
+        isCustomBudgetOverrideRef.current = false;
+        setWeeklyBudgetInput(effectivePlanWeekly.toFixed(2));
+      }
       setGeneratedPlan(plan);
       if (!isBudgetRecalculation) {
         setStoreComparison(null);
@@ -2012,7 +2060,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         activeInterpretation,
         plan,
         isBudgetRecalculation ? storeComparison : null,
-        String(parsedWeekly),
+        useCheapestMinimumBudget ? effectivePlanWeekly.toFixed(2) : String(parsedWeekly),
         undefined,
         undefined,
         effectiveTier,
@@ -2027,9 +2075,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         dietaryType === 'meat_eater'
           ? ` · ${MEAT_QUALITY_TIERS.find((t) => t.id === effectiveTier)?.shortLabel || 'Everyday Value'}`
           : '';
+      const cheapestStoreNote = plan.cheapestSupermarketName
+        ? ` (${plan.cheapestSupermarketName} minimum)`
+        : '';
       const baseSuccess = isBudgetRecalculation
-        ? `Updated Weekly Budget (${formatPlanMoney(parsedWeekly, planSym)}/wk${cutLabel}), ${plan.shoppingList.length}-item Shopping List & Cheapest Local Supermarkets${areaNote}.`
-        : `Recalculated 14-Day Meal Plan${areaNote}, ${plan.shoppingList.length}-item Weekly Shopping List & Hydration Schedule for ${formatPlanMoney(parsedWeekly, planSym)}/week (generated ${formatDateDdMmYyyy(plan.generatedAtIso)})!`;
+        ? useCheapestMinimumBudget
+          ? `Set Weekly Budget to ${formatPlanMoney(effectivePlanWeekly, planSym)}/wk${cheapestStoreNote}${cutLabel} and updated Shopping List & Cheapest Local Supermarkets${areaNote}.`
+          : `Updated target budget to ${formatPlanMoney(parsedWeekly, planSym)}/wk${cutLabel} — see the 14-day meal planner adjustments below vs ${plan.cheapestSupermarketName || 'cheapest supermarket'} (${formatPlanMoney(plan.cheapestSupermarketWeeklyCostGbp || effectivePlanWeekly, planSym)}/wk).`
+        : `Generated 14-Day Meal Plan${areaNote} & ${plan.shoppingList.length}-item Shopping List — minimum weekly cost at ${plan.cheapestSupermarketName || 'cheapest supermarket'} is ${formatPlanMoney(effectivePlanWeekly, planSym)}/week (${formatDateDdMmYyyy(plan.generatedAtIso)})!`;
       setStatusBanner({
         tone:
           visitorUsageResult && isUnregisteredVisitorMode
@@ -2191,10 +2244,13 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       const budgetStr = String(effectiveBudget);
       setWeeklyBudgetInput(budgetStr);
 
+      setIsCustomBudgetOverride(false);
+      isCustomBudgetOverrideRef.current = false;
       await runGenerateBudgeted14DayPlan(effectiveBudget, data, 'pro-results-workbench', {
         locationOverride: activeLoc,
         meatQualityOverride: meatQualityTier,
         autoLoadLocalStores: true,
+        useCheapestMinimumBudget: true,
       });
     } catch {
       setStatusBanner({
@@ -2225,6 +2281,8 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     setNewMeatOptionName('');
     setHouseholdAdults(1);
     setWeeklyBudgetInput('48');
+    setIsCustomBudgetOverride(false);
+    isCustomBudgetOverrideRef.current = false;
 
     if (unified.caloriesAssumed && unified.caloriesKcal > 0) {
       const clampedKcal = Math.min(5500, Math.max(1100, Math.round(unified.caloriesKcal)));
@@ -2295,25 +2353,27 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
   };
 
   // Dynamic Tier Click: Smart Value Saver / Balanced Variety / Prime Cuts & Extra Variety
-  // Updates Weekly Budget + Meat Cut Quality + 14-Day Plan + Shopping List + Cheapest Local Supermarkets immediately!
+  // Updates Meat Cut Quality + 14-Day Plan + Shopping List + Cheapest Local Supermarkets,
+  // and sets Your Weekly Budget to the exact minimum weekly cost from the cheapest supermarket!
   const handleSelectSuggestedBudgetTier = async (tier: ProBudgetTierSuggestion) => {
     if (budgetInputDebounceRef.current) {
       clearTimeout(budgetInputDebounceRef.current);
       budgetInputDebounceRef.current = null;
     }
-    const nextBudget = tier.weeklyGbp;
     const nextMeatTier: MeatQualityTier =
       dietaryType === 'meat_eater'
         ? tier.recommendedMeatQualityTier || mapBudgetTierIdToMeatQuality(tier.id)
         : meatQualityTier;
 
-    setWeeklyBudgetInput(String(nextBudget));
+    setIsCustomBudgetOverride(false);
+    isCustomBudgetOverrideRef.current = false;
+    setWeeklyBudgetInput(String(tier.weeklyGbp));
     if (dietaryType === 'meat_eater') {
       setMeatQualityTier(nextMeatTier);
     }
 
     await runGenerateBudgeted14DayPlan(
-      nextBudget,
+      tier.weeklyGbp,
       stage1Interpretation,
       'pro-results-workbench',
       {
@@ -2324,20 +2384,47 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         preserveActiveTab: true,
         scrollOnComplete: false,
         fastStoreRecalc: true,
+        useCheapestMinimumBudget: true,
       }
     );
   };
 
-  // Dynamic Custom Budget Input: syncs Meat Cut Quality immediately & debounces full Shopping List + Cheapest Supermarkets recalculation
+  // Reset custom weekly budget back to the exact minimum cost from the cheapest local supermarket
+  const handleResetToCheapestSupermarketBudget = async () => {
+    if (budgetInputDebounceRef.current) {
+      clearTimeout(budgetInputDebounceRef.current);
+      budgetInputDebounceRef.current = null;
+    }
+    setIsCustomBudgetOverride(false);
+    isCustomBudgetOverrideRef.current = false;
+    const minWeekly = cheapestSupermarketMinimum.weeklyCost;
+    if (minWeekly > 0) {
+      setWeeklyBudgetInput(minWeekly.toFixed(2));
+      if (generatedPlan) {
+        setGeneratedPlan({
+          ...generatedPlan,
+          weeklyBudgetGbp: minWeekly,
+          fourteenDayBudgetGbp: Math.round(minWeekly * 2 * 100) / 100,
+          withinBudget: true,
+          isCustomBudgetOverride: false,
+        });
+      }
+    }
+  };
+
+  // Dynamic Custom Budget Input: keeps user's custom target budget, updates Meat Cut Quality if crossing tiers,
+  // recalculates Shopping List & Cheapest Supermarkets, and displays concrete 14-day meal planner adjustments!
   const handleWeeklyBudgetInputChange = (rawValue: string) => {
     setWeeklyBudgetInput(rawValue);
+    setIsCustomBudgetOverride(true);
+    isCustomBudgetOverrideRef.current = true;
     if (budgetInputDebounceRef.current) {
       clearTimeout(budgetInputDebounceRef.current);
       budgetInputDebounceRef.current = null;
     }
 
     const parsed = Number(rawValue);
-    const minBudgetLocal = Math.max(15, Math.round(22 * activeFxPerGbp));
+    const minBudgetLocal = Math.max(15, Math.round(15 * activeFxPerGbp));
     if (!Number.isFinite(parsed) || parsed < minBudgetLocal) {
       return;
     }
@@ -2363,6 +2450,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             preserveActiveTab: true,
             scrollOnComplete: false,
             fastStoreRecalc: true,
+            useCheapestMinimumBudget: false,
           }
         );
       }, 420);
@@ -2376,7 +2464,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       budgetInputDebounceRef.current = null;
     }
     setStatusBanner(null);
-    const minBudgetLocal = Math.max(15, Math.round(22 * activeFxPerGbp));
+    const minBudgetLocal = Math.max(15, Math.round(15 * activeFxPerGbp));
     const parsedWeekly = Math.max(
       minBudgetLocal,
       Number(weeklyBudgetInput) || Math.round(48 * activeFxPerGbp)
@@ -2394,43 +2482,32 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       preserveActiveTab: true,
       scrollOnComplete: true,
       fastStoreRecalc: true,
+      useCheapestMinimumBudget: !isCustomBudgetOverrideRef.current,
     });
   };
 
   // Quick Meat Cut Quality Switch inside Results Workbench / Cheapest Local Stores
+  // Recalculates plan & shopping list for that cut quality and snaps Your Weekly Budget to the cheapest supermarket minimum
   const handleChangeMeatQualityInResults = async (nextTier: MeatQualityTier) => {
     if (budgetInputDebounceRef.current) {
       clearTimeout(budgetInputDebounceRef.current);
       budgetInputDebounceRef.current = null;
     }
     setMeatQualityTier(nextTier);
+    setIsCustomBudgetOverride(false);
+    isCustomBudgetOverrideRef.current = false;
     if (!generatedPlan) return;
 
     const matchingSuggestedTier = stage1Interpretation?.suggestedBudgetTiers?.find(
       (t) =>
         (t.recommendedMeatQualityTier || mapBudgetTierIdToMeatQuality(t.id)) === nextTier
     );
-    let nextBudget: number;
-    if (matchingSuggestedTier) {
-      nextBudget = matchingSuggestedTier.weeklyGbp;
-    } else {
-      const prevTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier);
-      const nextTierSpec = MEAT_QUALITY_TIERS.find((t) => t.id === nextTier);
-      const prevFactor = 0.58 + 0.42 * (prevTierSpec?.multiplier || 1);
-      const nextFactor = 0.58 + 0.42 * (nextTierSpec?.multiplier || 1);
-      const currentBudgetNum = Math.max(
-        15,
-        Number(weeklyBudgetInput) || generatedPlan.weeklyBudgetGbp
-      );
-      nextBudget = Math.max(
-        Math.round(22 * activeFxPerGbp),
-        Math.round((currentBudgetNum * nextFactor) / prevFactor)
-      );
-    }
+    const hintBudget =
+      matchingSuggestedTier?.weeklyGbp ||
+      Math.max(15, Number(weeklyBudgetInput) || generatedPlan.weeklyBudgetGbp);
 
-    setWeeklyBudgetInput(String(nextBudget));
     await runGenerateBudgeted14DayPlan(
-      nextBudget,
+      hintBudget,
       stage1Interpretation,
       'pro-results-workbench',
       {
@@ -2441,6 +2518,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         preserveActiveTab: true,
         scrollOnComplete: false,
         fastStoreRecalc: true,
+        useCheapestMinimumBudget: true,
       }
     );
   };
@@ -3306,7 +3384,372 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     return Math.round(total * 100) / 100;
   }, [shoppingWeekItems, visibleShoppingCategories, checkedShopIds, shoppingWeekFilter]);
 
-  const parsedBudgetWeeklyNum = Math.max(20, Number(weeklyBudgetInput) || 48);
+  const parsedBudgetWeeklyNum = Math.max(10, Number(weeklyBudgetInput) || 48);
+
+  // Exact minimum cost for the currently scheduled 14-day ingredients from the cheapest local supermarket
+  const cheapestSupermarketMinimum = useMemo(() => {
+    const cheapestStore = storeComparison?.stores?.[0];
+    if (cheapestStore && cheapestStore.fourteenDayBasketGbp > 0) {
+      const total14 = Math.round(cheapestStore.fourteenDayBasketGbp * 100) / 100;
+      return {
+        storeName: cheapestStore.storeName,
+        week1Cost: Math.round(cheapestStore.week1BasketGbp * 100) / 100,
+        fourteenDayCost: total14,
+        weeklyCost: Math.round((total14 / 2) * 100) / 100,
+      };
+    }
+    if (
+      generatedPlan?.cheapestSupermarket14DayCostGbp &&
+      generatedPlan.cheapestSupermarket14DayCostGbp > 0
+    ) {
+      return {
+        storeName: generatedPlan.cheapestSupermarketName || 'Cheapest Local Supermarket',
+        week1Cost:
+          generatedPlan.cheapestSupermarketWeek1CostGbp ||
+          Math.round((generatedPlan.cheapestSupermarket14DayCostGbp * 0.62) * 100) / 100,
+        fourteenDayCost: generatedPlan.cheapestSupermarket14DayCostGbp,
+        weeklyCost:
+          generatedPlan.cheapestSupermarketWeeklyCostGbp ||
+          Math.round((generatedPlan.cheapestSupermarket14DayCostGbp / 2) * 100) / 100,
+      };
+    }
+    const fallback14 = generatedPlan?.total14DaySpendGbp || 0;
+    return {
+      storeName: 'Cheapest Local Supermarket',
+      week1Cost: generatedPlan?.week1EstimatedSpendGbp || 0,
+      fourteenDayCost: fallback14,
+      weeklyCost: Math.round((fallback14 / 2) * 100) / 100,
+    };
+  }, [storeComparison, generatedPlan]);
+
+  // Concrete, meal-specific 14-day planner adjustments whenever the user changes Your Weekly Budget away from the cheapest supermarket minimum
+  const budgetAdjustmentPlan = useMemo(() => {
+    if (!generatedPlan || cheapestSupermarketMinimum.weeklyCost <= 0) {
+      return null;
+    }
+    const minWeekly = cheapestSupermarketMinimum.weeklyCost;
+    const min14Day = cheapestSupermarketMinimum.fourteenDayCost;
+    const storeName = cheapestSupermarketMinimum.storeName;
+    const userWeekly = Math.round(parsedBudgetWeeklyNum * 100) / 100;
+    const user14Day = Math.round(userWeekly * 2 * 100) / 100;
+    const diffWeekly = Math.round((userWeekly - minWeekly) * 100) / 100;
+    const diff14Day = Math.round((user14Day - min14Day) * 100) / 100;
+
+    if (Math.abs(diffWeekly) <= 0.5) {
+      return {
+        mode: 'matched' as const,
+        storeName,
+        minWeekly,
+        min14Day,
+        userWeekly,
+        user14Day,
+        diffWeekly: 0,
+        diff14Day: 0,
+        totalEstimated14DaySaving: 0,
+        canFullyBridge: true,
+        adjustments: [] as Array<{
+          id: string;
+          title: string;
+          detail: string;
+          estimated14DaySaving: number;
+          estimatedWeeklySaving: number;
+          affectedMeals?: Array<{ dayNumber: number; slot: ProMealSlot; label: string }>;
+          affectedItems?: string[];
+          actionType?: 'downgrade_meat' | 'upgrade_meat_balanced' | 'upgrade_meat_premium' | 'check_herbs' | 'open_stores';
+          actionLabel?: string;
+        }>,
+      };
+    }
+
+    if (diffWeekly < -0.5) {
+      const shortfallWeekly = Math.round((minWeekly - userWeekly) * 100) / 100;
+      const shortfall14Day = Math.round((min14Day - user14Day) * 100) / 100;
+      const sym = activeCurrencySymbol;
+      const adjustments: Array<{
+        id: string;
+        title: string;
+        detail: string;
+        estimated14DaySaving: number;
+        estimatedWeeklySaving: number;
+        affectedMeals?: Array<{ dayNumber: number; slot: ProMealSlot; label: string }>;
+        affectedItems?: string[];
+        actionType?: 'downgrade_meat' | 'upgrade_meat_balanced' | 'upgrade_meat_premium' | 'check_herbs' | 'open_stores';
+        actionLabel?: string;
+      }> = [];
+
+      // 1. Cut quality step-down (if meat eater & above Everyday Value)
+      if (dietaryType === 'meat_eater' && meatQualityTier !== 'standard') {
+        const proteinSpend14 = generatedPlan.shoppingList
+          .filter((i) => i.category === 'Proteins & Meat')
+          .reduce((sum, i) => sum + i.total14DayCostGbp, 0);
+        const currentMult =
+          MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier)?.multiplier || 1.32;
+        const cutSaving14 = Math.max(
+          2,
+          Math.round(proteinSpend14 * (1 - 1 / currentMult) * 100) / 100
+        );
+        const currentLabel =
+          MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier)?.shortLabel || 'higher-tier';
+        adjustments.push({
+          id: 'adj_cut_quality',
+          title: `Switch Meat Cut Quality from ${currentLabel} to Everyday Value`,
+          detail: `Replaces premium-grade meat & fish packs across all 14 days with standard ${storeName} everyday packs while keeping the exact same calories and protein.`,
+          estimated14DaySaving: cutSaving14,
+          estimatedWeeklySaving: Math.round((cutSaving14 / 2) * 100) / 100,
+          actionType: 'downgrade_meat',
+          actionLabel: 'Switch to Everyday Value Cuts',
+        });
+      }
+
+      // 2. Swap highest-cost scheduled main meals in the 14-day plan
+      const scheduledMainMeals: Array<{
+        dayNumber: number;
+        slot: ProMealSlot;
+        title: string;
+        primaryProtein: string;
+        cost: number;
+      }> = [];
+      generatedPlan.days.forEach((day) => {
+        (['Lunch', 'Dinner'] as const).forEach((slot) => {
+          const m = day.meals[slot];
+          scheduledMainMeals.push({
+            dayNumber: day.dayNumber,
+            slot,
+            title: m.title,
+            primaryProtein: m.primaryProtein,
+            cost: m.estimatedCostPerServingGbp * Math.max(1, generatedPlan.householdAdults),
+          });
+        });
+      });
+      scheduledMainMeals.sort((a, b) => b.cost - a.cost);
+      const topExpensiveMeals = scheduledMainMeals.slice(0, 5);
+      if (topExpensiveMeals.length > 0) {
+        const mealSwapSaving14 = Math.max(
+          3.5,
+          Math.round(
+            topExpensiveMeals.reduce((sum, m) => sum + Math.max(0.75, m.cost * 0.38), 0) * 100
+          ) / 100
+        );
+        const swapSuggestion =
+          dietaryType === 'meat_eater'
+            ? 'chicken thighs, lean pork mince, tinned tuna, eggs, or red lentil dishes'
+            : 'red lentil dahl, chickpea curry, black bean bowls, or oats & egg/tofu staples';
+        adjustments.push({
+          id: 'adj_expensive_meals',
+          title: `Swap ${topExpensiveMeals.length} Highest-Cost Meals in Your 14-Day Schedule`,
+          detail: `Click any meal below to AI-Swap it to lower-cost high-protein alternatives (${swapSuggestion}) while staying on your daily macro targets.`,
+          estimated14DaySaving: mealSwapSaving14,
+          estimatedWeeklySaving: Math.round((mealSwapSaving14 / 2) * 100) / 100,
+          affectedMeals: topExpensiveMeals.map((m) => ({
+            dayNumber: m.dayNumber,
+            slot: m.slot,
+            label: `Day ${m.dayNumber} ${m.slot}: ${m.title} (${formatPlanMoney(m.cost, sym)})`,
+          })),
+        });
+      }
+
+      // 3. Batch-cook & repeat dinners to eliminate partial packs
+      const singleUseFreshPacks = generatedPlan.shoppingList
+        .filter(
+          (i) =>
+            i.category !== 'Herbs & Spices' &&
+            i.usedInMealsCount <= 2 &&
+            i.total14DayCostGbp >= 1.5
+        )
+        .sort((a, b) => b.total14DayCostGbp - a.total14DayCostGbp)
+        .slice(0, 5);
+      if (singleUseFreshPacks.length > 0) {
+        const batchSaving14 = Math.max(
+          2.5,
+          Math.round(
+            singleUseFreshPacks.reduce((s, i) => s + i.total14DayCostGbp * 0.42, 0) * 100
+          ) / 100
+        );
+        adjustments.push({
+          id: 'adj_batch_repeat',
+          title: 'Batch-Cook & Repeat 3–4 Dinners Across Week 1 & Week 2',
+          detail: `Doubling 3 dinners (instead of 28 unique main dishes) eliminates partial packs for low-reuse items and cuts your 14-day ${storeName} trolley immediately.`,
+          estimated14DaySaving: batchSaving14,
+          estimatedWeeklySaving: Math.round((batchSaving14 / 2) * 100) / 100,
+          affectedItems: singleUseFreshPacks.map(
+            (i) => `${i.name} (${formatPlanMoney(i.total14DayCostGbp, sym)})`
+          ),
+        });
+      }
+
+      // 4. Switch top fresh produce / chilled items to frozen or value own-brand packs
+      const priciestProduceChilled = generatedPlan.shoppingList
+        .filter(
+          (i) =>
+            (i.category === 'Fresh Produce' || i.category === 'Dairy, Eggs & Chilled') &&
+            i.total14DayCostGbp >= 1.6
+        )
+        .sort((a, b) => b.total14DayCostGbp - a.total14DayCostGbp)
+        .slice(0, 4);
+      if (priciestProduceChilled.length > 0) {
+        const frozenSaving14 = Math.max(
+          2.0,
+          Math.round(
+            priciestProduceChilled.reduce((s, i) => s + i.total14DayCostGbp * 0.28, 0) * 100
+          ) / 100
+        );
+        adjustments.push({
+          id: 'adj_frozen_value',
+          title: 'Switch Priciest Fresh Produce & Chilled Lines to Frozen / Value Packs',
+          detail: `Buying frozen veg/berries and ${storeName} everyday yoghurt/cheese in place of fresh specialty packs preserves nutrition at ~28% lower cost.`,
+          estimated14DaySaving: frozenSaving14,
+          estimatedWeeklySaving: Math.round((frozenSaving14 / 2) * 100) / 100,
+          affectedItems: priciestProduceChilled.map(
+            (i) => `${i.name} (${formatPlanMoney(i.total14DayCostGbp, sym)})`
+          ),
+        });
+      }
+
+      // 5. Storecupboard Herbs & Spices already owned
+      if (herbsShoppingSummary.uncheckedHerbsCost > 0.5) {
+        const herbSave = Math.round(herbsShoppingSummary.uncheckedHerbsCost * 100) / 100;
+        adjustments.push({
+          id: 'adj_herbs_owned',
+          title: `Use ${herbsShoppingSummary.totalHerbsCount - herbsShoppingSummary.checkedHerbsCount} Herbs & Spices Already in Your Cupboard`,
+          detail: `Ticking off pantry spices you already own immediately removes ${formatPlanMoney(herbSave, sym)} from your Week 1 shop.`,
+          estimated14DaySaving: herbSave,
+          estimatedWeeklySaving: Math.round((herbSave / 2) * 100) / 100,
+          actionType: 'check_herbs',
+          actionLabel: 'Mark All Herbs & Spices Owned',
+        });
+      }
+
+      // 6. Split-shop between top 2 cheapest supermarkets
+      if (storeComparison && storeComparison.extraSplitShopSaving14DayGbp >= 0.75) {
+        const splitSave = Math.round(storeComparison.extraSplitShopSaving14DayGbp * 100) / 100;
+        const secondStore = storeComparison.stores[1]?.storeName || 'a 2nd local grocer';
+        adjustments.push({
+          id: 'adj_split_shop',
+          title: `Split-Shop Between ${storeName} & ${secondStore}`,
+          detail: `Buying each ingredient at whichever of your local supermarkets prices it lowest saves an additional ${formatPlanMoney(splitSave, sym)} over 14 days.`,
+          estimated14DaySaving: splitSave,
+          estimatedWeeklySaving: Math.round((splitSave / 2) * 100) / 100,
+          actionType: 'open_stores',
+          actionLabel: 'View Split-Shop Prices',
+        });
+      }
+
+      const rawTotalPotential14 =
+        Math.round(adjustments.reduce((s, a) => s + a.estimated14DaySaving, 0) * 100) / 100;
+
+      // 7. If shortfall is still larger than the adjustments above, add transparent whole-food staple shift advice
+      if (rawTotalPotential14 < shortfall14Day) {
+        const remainingGap14 = Math.round((shortfall14Day - rawTotalPotential14) * 100) / 100;
+        adjustments.push({
+          id: 'adj_staple_shift',
+          title: 'Shift 4–6 Weekly Meals to High-Protein Whole-Food Staples',
+          detail: `To close the remaining ${formatPlanMoney(remainingGap14, sym)} over 14 days (${formatPlanMoney(remainingGap14 / 2, sym)}/wk) without dropping below your ${stage1Interpretation?.dailyTargets.caloriesKcal ?? effectiveTargetCaloriesKcal} kcal target, replace 4–6 meat/fish dishes per week with bulk oats, eggs, red lentils, chickpeas, rice & frozen peas.`,
+          estimated14DaySaving: remainingGap14,
+          estimatedWeeklySaving: Math.round((remainingGap14 / 2) * 100) / 100,
+        });
+      }
+
+      const totalEstimated14DaySaving =
+        Math.round(adjustments.reduce((s, a) => s + a.estimated14DaySaving, 0) * 100) / 100;
+
+      return {
+        mode: 'reduce' as const,
+        storeName,
+        minWeekly,
+        min14Day,
+        userWeekly,
+        user14Day,
+        diffWeekly: -shortfallWeekly,
+        diff14Day: -shortfall14Day,
+        totalEstimated14DaySaving,
+        canFullyBridge: rawTotalPotential14 >= shortfall14Day,
+        adjustments,
+      };
+    }
+
+    // Custom budget ABOVE cheapest supermarket minimum: show upgrades unlocked in the 14-day planner
+    const surplusWeekly = diffWeekly;
+    const surplus14Day = diff14Day;
+    const sym = activeCurrencySymbol;
+    const upgradeAdjustments: Array<{
+      id: string;
+      title: string;
+      detail: string;
+      estimated14DaySaving: number;
+      estimatedWeeklySaving: number;
+      affectedMeals?: Array<{ dayNumber: number; slot: ProMealSlot; label: string }>;
+      affectedItems?: string[];
+      actionType?: 'downgrade_meat' | 'upgrade_meat_balanced' | 'upgrade_meat_premium' | 'check_herbs' | 'open_stores';
+      actionLabel?: string;
+    }> = [];
+
+    if (dietaryType === 'meat_eater' && meatQualityTier !== 'premium_artisan') {
+      const nextUpgrade =
+        meatQualityTier === 'standard' ? 'butcher_choice' : 'premium_artisan';
+      const nextSpec = MEAT_QUALITY_TIERS.find((t) => t.id === nextUpgrade);
+      upgradeAdjustments.push({
+        id: 'upg_meat_cut',
+        title: `Upgrade Meat Cut Quality to ${nextSpec?.shortLabel || 'Higher Welfare'}`,
+        detail: `Your extra ${formatPlanMoney(surplusWeekly, sym)}/wk headroom lets you upgrade proteins across all 14 days to ${nextSpec?.label || 'higher-welfare cuts'}.`,
+        estimated14DaySaving: surplus14Day,
+        estimatedWeeklySaving: surplusWeekly,
+        actionType:
+          nextUpgrade === 'butcher_choice' ? 'upgrade_meat_balanced' : 'upgrade_meat_premium',
+        actionLabel: `Upgrade to ${nextSpec?.shortLabel}`,
+      });
+    }
+
+    const storesWithinUserBudget = (storeComparison?.stores || []).filter(
+      (s) => s.fourteenDayBasketGbp / 2 <= userWeekly + 0.5
+    );
+    if (storesWithinUserBudget.length > 1) {
+      upgradeAdjustments.push({
+        id: 'upg_store_choice',
+        title: `Shop All-in-One at ${storesWithinUserBudget.length} Local Supermarkets Within Budget`,
+        detail: `You can complete your entire 14-day list in a single trip at any of these local stores without exceeding ${formatPlanMoney(userWeekly, sym)}/wk.`,
+        estimated14DaySaving: surplus14Day,
+        estimatedWeeklySaving: surplusWeekly,
+        affectedItems: storesWithinUserBudget.map(
+          (s) => `${s.storeName} (${formatPlanMoney(s.fourteenDayBasketGbp / 2, sym)}/wk)`
+        ),
+        actionType: 'open_stores',
+        actionLabel: 'Compare Local Stores',
+      });
+    }
+
+    upgradeAdjustments.push({
+      id: 'upg_prime_meals',
+      title: 'Add Extra Prime Fish, Steak or Organic Produce Across Your 14 Days',
+      detail: `Use AI Swap on any Lunch or Dinner in the 14-day schedule to introduce extra wild-caught salmon, sirloin steak, lamb, or organic berries while staying inside ${formatPlanMoney(userWeekly, sym)}/wk.`,
+      estimated14DaySaving: surplus14Day,
+      estimatedWeeklySaving: surplusWeekly,
+    });
+
+    return {
+      mode: 'upgrade' as const,
+      storeName,
+      minWeekly,
+      min14Day,
+      userWeekly,
+      user14Day,
+      diffWeekly: surplusWeekly,
+      diff14Day: surplus14Day,
+      totalEstimated14DaySaving: surplus14Day,
+      canFullyBridge: true,
+      adjustments: upgradeAdjustments,
+    };
+  }, [
+    generatedPlan,
+    storeComparison,
+    cheapestSupermarketMinimum,
+    parsedBudgetWeeklyNum,
+    dietaryType,
+    meatQualityTier,
+    herbsShoppingSummary,
+    activeCurrencySymbol,
+    stage1Interpretation,
+    effectiveTargetCaloriesKcal,
+  ]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 bg-white">
@@ -4099,61 +4542,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     05 · Specify Your Meat &amp; Fish Preferences &amp; Cut Quality
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Choose the quality tier of meat &amp; seafood cuts you prefer, plus the meats
-                    and fish you enjoy most, so your 14-day schedule and local supermarket pricing
+                    Choose the meats and fish you enjoy most, plus the quality tier of meat &amp;
+                    seafood cuts you prefer, so your 14-day schedule and local supermarket pricing
                     match how you actually shop.
                   </p>
-                </div>
-
-                {/* Quality of Meat & Seafood Cuts Selector */}
-                <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wide text-slate-900">
-                      Quality of Meat &amp; Seafood Cuts
-                    </span>
-                    <span className="text-[11px] text-slate-600">
-                      Adjusts recommended cuts &amp; local supermarket prices
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                    {MEAT_QUALITY_TIERS.map((tier) => {
-                      const active = meatQualityTier === tier.id;
-                      return (
-                        <button
-                          key={tier.id}
-                          type="button"
-                          onClick={() => setMeatQualityTier(tier.id)}
-                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                            active
-                              ? 'bg-slate-950 text-white border-slate-950 shadow-xs'
-                              : 'bg-white text-slate-900 border-slate-300 hover:border-slate-500'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-extrabold leading-snug">
-                              {tier.shortLabel}
-                            </span>
-                            <span
-                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                                active
-                                  ? 'bg-amber-400 text-slate-950'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {tier.badgeText}
-                            </span>
-                          </div>
-                          <p
-                            className={`text-[11px] mt-1 leading-snug ${
-                              active ? 'text-slate-300' : 'text-slate-600'
-                            }`}
-                          >
-                            {tier.subtitle}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
 
                 {/* Add Custom Meat or Fish Option Input */}
@@ -4318,6 +4710,57 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     );
                   })}
                 </div>
+
+                {/* Quality of Meat & Seafood Cuts Selector */}
+                <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-900">
+                      Quality of Meat &amp; Seafood Cuts
+                    </span>
+                    <span className="text-[11px] text-slate-600">
+                      Adjusts recommended cuts &amp; local supermarket prices
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {MEAT_QUALITY_TIERS.map((tier) => {
+                      const active = meatQualityTier === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          onClick={() => setMeatQualityTier(tier.id)}
+                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                            active
+                              ? 'bg-slate-950 text-white border-slate-950 shadow-xs'
+                              : 'bg-white text-slate-900 border-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold leading-snug">
+                              {tier.shortLabel}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                active
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {tier.badgeText}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-[11px] mt-1 leading-snug ${
+                              active ? 'text-slate-300' : 'text-slate-600'
+                            }`}
+                          >
+                            {tier.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
@@ -4480,10 +4923,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                     the next 14 days?
                   </h3>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Calibrated for <strong>{activeLocationDisplayLabel}</strong>. Selecting a tier or
-                    entering your own weekly budget automatically updates your{' '}
-                    {dietaryType === 'meat_eater' ? 'Meat Cut Quality, ' : ''}
-                    14-day Shopping List &amp; Cheapest Local Supermarkets live.
+                    Calibrated for <strong>{activeLocationDisplayLabel}</strong>. Your Weekly Budget
+                    defaults to the <strong>minimum weekly cost from the cheapest supermarket</strong>{' '}
+                    for your scheduled ingredients — edit it anytime to see exact adjustments needed
+                    in your 14-day meal planner.
                   </p>
                 </div>
                 {(isGeneratingPlan || isSearchingStores) && (
@@ -4499,7 +4942,19 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   const linkedMeatTier =
                     tier.recommendedMeatQualityTier || mapBudgetTierIdToMeatQuality(tier.id);
                   const linkedMeatSpec = MEAT_QUALITY_TIERS.find((m) => m.id === linkedMeatTier);
-                  const isSelected = Number(weeklyBudgetInput) === tier.weeklyGbp;
+                  const isSelected =
+                    !isCustomBudgetOverride &&
+                    (dietaryType === 'meat_eater'
+                      ? meatQualityTier === linkedMeatTier
+                      : Number(weeklyBudgetInput) === tier.weeklyGbp);
+                  const displayedTierWeekly =
+                    isSelected && cheapestSupermarketMinimum.weeklyCost > 0
+                      ? cheapestSupermarketMinimum.weeklyCost
+                      : tier.weeklyGbp;
+                  const displayedTier14Day =
+                    isSelected && cheapestSupermarketMinimum.fourteenDayCost > 0
+                      ? cheapestSupermarketMinimum.fourteenDayCost
+                      : tier.fourteenDayGbp;
                   return (
                     <button
                       key={tier.id}
@@ -4516,7 +4971,12 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                           {tier.label}
                         </span>
                         <span className="font-mono tabular-nums text-base font-extrabold text-amber-500">
-                          {formatPlanMoney(tier.weeklyGbp, activeCurrencySymbol, 0)}/wk
+                          {formatPlanMoney(
+                            displayedTierWeekly,
+                            activeCurrencySymbol,
+                            isSelected ? 2 : 0
+                          )}
+                          /wk
                         </span>
                       </div>
                       <div
@@ -4525,8 +4985,12 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         }`}
                       >
                         <span>
-                          14-Day Total:{' '}
-                          {formatPlanMoney(tier.fourteenDayGbp, activeCurrencySymbol, 0)}
+                          14-Day Min:{' '}
+                          {formatPlanMoney(
+                            displayedTier14Day,
+                            activeCurrencySymbol,
+                            isSelected ? 2 : 0
+                          )}
                         </span>
                         {dietaryType === 'meat_eater' && linkedMeatSpec && (
                           <span
@@ -4564,7 +5028,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         type="number"
                         min={15}
                         max={Math.round(600 * activeFxPerGbp)}
-                        step={1}
+                        step="0.01"
                         value={weeklyBudgetInput}
                         onChange={(e) => handleWeeklyBudgetInputChange(e.target.value)}
                         onKeyDown={(e) => {
@@ -4577,17 +5041,49 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                       />
                     </div>
                   </label>
-                  <div className="pb-2 text-xs text-slate-700 font-mono tabular-nums space-y-0.5">
+                  <div className="pb-1.5 text-xs text-slate-700 font-mono tabular-nums space-y-0.5">
                     <div>
                       = <strong>{formatPlanMoney(parsedBudgetWeeklyNum * 2, activeCurrencySymbol)}</strong>{' '}
                       total budget over <strong>14 days</strong> ({householdAdults}{' '}
                       {householdAdults === 1 ? 'person' : 'people'})
                     </div>
+                    {cheapestSupermarketMinimum.weeklyCost > 0 && (
+                      <div className="font-sans text-[11px] text-emerald-900 font-semibold flex flex-wrap items-center gap-2">
+                        <span>
+                          Cheapest Supermarket Minimum ({cheapestSupermarketMinimum.storeName}):{' '}
+                          <strong className="font-mono">
+                            {formatPlanMoney(
+                              cheapestSupermarketMinimum.weeklyCost,
+                              activeCurrencySymbol
+                            )}
+                            /wk
+                          </strong>{' '}
+                          ({formatPlanMoney(
+                            cheapestSupermarketMinimum.fourteenDayCost,
+                            activeCurrencySymbol
+                          )}{' '}
+                          / 14 days)
+                        </span>
+                        {isCustomBudgetOverride &&
+                          Math.abs(parsedBudgetWeeklyNum - cheapestSupermarketMinimum.weeklyCost) >
+                            0.5 && (
+                            <button
+                              type="button"
+                              onClick={() => void handleResetToCheapestSupermarketBudget()}
+                              className="underline text-amber-800 hover:text-slate-950 font-bold cursor-pointer"
+                            >
+                              Reset to Minimum
+                            </button>
+                          )}
+                      </div>
+                    )}
                     {dietaryType === 'meat_eater' && (
-                      <div className="font-sans text-[11px] text-emerald-800 font-semibold">
+                      <div className="font-sans text-[11px] text-slate-600 font-medium">
                         Active Meat Cut Quality:{' '}
-                        {MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier)?.shortLabel ||
-                          'Everyday Value'}
+                        <strong className="text-slate-900">
+                          {MEAT_QUALITY_TIERS.find((t) => t.id === meatQualityTier)?.shortLabel ||
+                            'Everyday Value'}
+                        </strong>
                       </div>
                     )}
                   </div>
@@ -4624,6 +5120,166 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   )}
                 </button>
               </div>
+
+              {/* Dynamic 14-Day Meal Planner Adjustments Panel when user sets a custom budget different from Cheapest Supermarket Minimum */}
+              {budgetAdjustmentPlan && budgetAdjustmentPlan.mode !== 'matched' && (
+                <div
+                  className={`rounded-xl border p-4 space-y-3 ${
+                    budgetAdjustmentPlan.mode === 'reduce'
+                      ? 'bg-white border-rose-300 shadow-2xs'
+                      : 'bg-white border-emerald-300 shadow-2xs'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div>
+                      <div
+                        className={`text-xs font-extrabold uppercase tracking-wide ${
+                          budgetAdjustmentPlan.mode === 'reduce'
+                            ? 'text-rose-800'
+                            : 'text-emerald-800'
+                        }`}
+                      >
+                        {budgetAdjustmentPlan.mode === 'reduce'
+                          ? `14-Day Meal Planner Adjustments Needed to Achieve ${formatPlanMoney(budgetAdjustmentPlan.userWeekly, activeCurrencySymbol)}/wk`
+                          : `14-Day Meal Planner Upgrades Unlocked by Your ${formatPlanMoney(budgetAdjustmentPlan.userWeekly, activeCurrencySymbol)}/wk Budget`}
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {budgetAdjustmentPlan.mode === 'reduce' ? (
+                          <>
+                            Your current 14-day ingredients cost a minimum of{' '}
+                            <strong className="font-mono text-slate-900">
+                              {formatPlanMoney(budgetAdjustmentPlan.minWeekly, activeCurrencySymbol)}/wk
+                            </strong>{' '}
+                            at <strong>{budgetAdjustmentPlan.storeName}</strong> (
+                            {formatPlanMoney(budgetAdjustmentPlan.min14Day, activeCurrencySymbol)} / 14
+                            days). To hit{' '}
+                            <strong className="font-mono text-rose-800">
+                              {formatPlanMoney(budgetAdjustmentPlan.userWeekly, activeCurrencySymbol)}/wk
+                            </strong>
+                            , you need to save{' '}
+                            <strong className="font-mono text-rose-800">
+                              {formatPlanMoney(
+                                Math.abs(budgetAdjustmentPlan.diffWeekly),
+                                activeCurrencySymbol
+                              )}
+                              /wk
+                            </strong>{' '}
+                            (
+                            {formatPlanMoney(
+                              Math.abs(budgetAdjustmentPlan.diff14Day),
+                              activeCurrencySymbol
+                            )}{' '}
+                            over 14 days) using these adjustments:
+                          </>
+                        ) : (
+                          <>
+                            Your budget gives you{' '}
+                            <strong className="font-mono text-emerald-800">
+                              +
+                              {formatPlanMoney(
+                                budgetAdjustmentPlan.diffWeekly,
+                                activeCurrencySymbol
+                              )}
+                              /wk
+                            </strong>{' '}
+                            (
+                            +
+                            {formatPlanMoney(
+                              budgetAdjustmentPlan.diff14Day,
+                              activeCurrencySymbol
+                            )}{' '}
+                            over 14 days) above the cheapest supermarket minimum (
+                            <strong>{budgetAdjustmentPlan.storeName}</strong> at{' '}
+                            <strong className="font-mono">
+                              {formatPlanMoney(budgetAdjustmentPlan.minWeekly, activeCurrencySymbol)}/wk
+                            </strong>
+                            ):
+                          </>
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleResetToCheapestSupermarketBudget()}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Use {budgetAdjustmentPlan.storeName} Min (
+                      {formatPlanMoney(budgetAdjustmentPlan.minWeekly, activeCurrencySymbol)}/wk)
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {budgetAdjustmentPlan.adjustments.map((adj) => (
+                      <div
+                        key={adj.id}
+                        className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="space-y-0.5 flex-1 min-w-[200px]">
+                            <div className="text-xs font-bold text-slate-900">{adj.title}</div>
+                            <p className="text-xs text-slate-600 leading-relaxed">{adj.detail}</p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {budgetAdjustmentPlan.mode === 'reduce' && (
+                              <span className="font-mono tabular-nums text-xs font-extrabold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md">
+                                Save ~{formatPlanMoney(adj.estimatedWeeklySaving, activeCurrencySymbol)}
+                                /wk ({formatPlanMoney(adj.estimated14DaySaving, activeCurrencySymbol)} / 14d)
+                              </span>
+                            )}
+                            {adj.actionType && adj.actionLabel && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (adj.actionType === 'downgrade_meat') {
+                                    void handleChangeMeatQualityInResults('standard');
+                                  } else if (adj.actionType === 'upgrade_meat_balanced') {
+                                    void handleChangeMeatQualityInResults('butcher_choice');
+                                  } else if (adj.actionType === 'upgrade_meat_premium') {
+                                    void handleChangeMeatQualityInResults('premium_artisan');
+                                  } else if (adj.actionType === 'check_herbs') {
+                                    handleSetHerbsCheckedState(true);
+                                  } else if (adj.actionType === 'open_stores') {
+                                    setActiveWorkspaceTab('stores');
+                                    document
+                                      .getElementById('pro-results-workbench')
+                                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-amber-300 text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                              >
+                                {adj.actionLabel}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {adj.affectedMeals && adj.affectedMeals.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {adj.affectedMeals.map((m) => (
+                              <button
+                                key={`${m.dayNumber}_${m.slot}`}
+                                type="button"
+                                onClick={() => openRecipeModal(m.dayNumber, m.slot, false)}
+                                className="px-2 py-1 rounded-md bg-white hover:bg-amber-50 border border-slate-300 hover:border-amber-400 text-[11px] font-semibold text-slate-800 cursor-pointer transition-colors"
+                                title="Click to open recipe & AI-Swap this meal to a lower-cost option"
+                              >
+                                {m.label} → Swap
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {adj.affectedItems && adj.affectedItems.length > 0 && (
+                          <div className="text-[11px] text-slate-600 pt-0.5">
+                            <span className="font-semibold text-slate-700">Key items: </span>
+                            {adj.affectedItems.join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -4676,11 +5332,17 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="text-xs font-semibold text-slate-500">Your Weekly Budget</div>
                 <div className="font-mono tabular-nums text-xl font-extrabold text-slate-900 mt-1">
-                  {formatPlanMoney(generatedPlan.weeklyBudgetGbp, activeCurrencySymbol)}
+                  {formatPlanMoney(
+                    isCustomBudgetOverride
+                      ? parsedBudgetWeeklyNum
+                      : cheapestSupermarketMinimum.weeklyCost || generatedPlan.weeklyBudgetGbp,
+                    activeCurrencySymbol
+                  )}
                 </div>
                 <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  {formatPlanMoney(generatedPlan.fourteenDayBudgetGbp, activeCurrencySymbol)} / 14
-                  days
+                  {isCustomBudgetOverride
+                    ? `Cheapest min: ${formatPlanMoney(cheapestSupermarketMinimum.weeklyCost, activeCurrencySymbol)}/wk (${cheapestSupermarketMinimum.storeName})`
+                    : `Cheapest min · ${cheapestSupermarketMinimum.storeName}`}
                 </div>
               </div>
 

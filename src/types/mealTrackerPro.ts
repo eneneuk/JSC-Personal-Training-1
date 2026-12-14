@@ -289,6 +289,11 @@ export interface ProGeneratedMealPlan {
   locationLabel?: string;
   countryCode?: string;
   meatQualityTier?: MeatQualityTier;
+  cheapestSupermarketName?: string;
+  cheapestSupermarketWeeklyCostGbp?: number;
+  cheapestSupermarket14DayCostGbp?: number;
+  cheapestSupermarketWeek1CostGbp?: number;
+  isCustomBudgetOverride?: boolean;
   localSupermarketAssumptions?: string[];
   hydrationPlan: {
     dailyWaterLitres: number;
