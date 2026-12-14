@@ -1286,6 +1286,29 @@ export function getActiveSystemSenderEmail(): string {
   return getSystemSmtpConfig().user || DEFAULT_SYSTEM_EMAIL_SENDER;
 }
 
+function wrapEmailHtmlDocument(innerHtml: string, subject: string): string {
+  const trimmed = innerHtml.trim();
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    return trimmed;
+  }
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<head>',
+    '  <meta charset="utf-8">',
+    '  <meta name="viewport" content="width=device-width, initial-scale=1.0">',
+    `  <title>${escapeHtml(subject)}</title>`,
+    '</head>',
+    '<body style="margin: 0; padding: 20px; background-color: #f8fafc;">',
+    `  ${trimmed}`,
+    '  <p style="max-width: 560px; margin: 14px auto 0; font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, sans-serif; font-size: 11px; line-height: 1.5; color: #64748b; text-align: center;">',
+    '    JSC Personal Training &middot; 10 Park Road, Raunds, Wellingborough NN9 6JL &middot; <a href="https://jscpersonaltraining.co.uk" style="color: #64748b;">jscpersonaltraining.co.uk</a>',
+    '  </p>',
+    '</body>',
+    '</html>',
+  ].join('\n');
+}
+
 export async function sendSystemEmail(params: {
   to: string;
   subject: string;
@@ -1304,6 +1327,11 @@ export async function sendSystemEmail(params: {
   const safeReplyTo = params.replyTo
     ? sanitizeHeaderValue(params.replyTo)
     : cfg.user;
+  const senderDomain =
+    (cfg.user.includes('@') ? cfg.user.split('@')[1] : 'jscpersonaltraining.co.uk') ||
+    'jscpersonaltraining.co.uk';
+  const wrappedHtml = wrapEmailHtmlDocument(params.html, safeSubject);
+  const generatedMessageId = `<${crypto.randomBytes(12).toString('hex')}@${senderDomain}>`;
   let lastError: string | undefined;
 
   // Priority 1: Dedicated SiteGround SMTP (admin@jscpersonaltraining.co.uk via gukm1092.siteground.biz:465)
@@ -1313,6 +1341,7 @@ export async function sendSystemEmail(params: {
         host: cfg.host,
         port: cfg.port,
         secure: cfg.secure,
+        name: senderDomain,
         auth: {
           user: cfg.user,
           pass: cfg.pass,
@@ -1326,8 +1355,13 @@ export async function sendSystemEmail(params: {
         to: safeTo,
         replyTo: safeReplyTo,
         subject: safeSubject,
-        html: params.html,
+        html: wrappedHtml,
         text: params.text,
+        messageId: generatedMessageId,
+        envelope: {
+          from: cfg.user,
+          to: safeTo,
+        },
       });
       return { delivered: true, provider: 'smtp', senderEmail: cfg.user };
     } catch (err) {
@@ -1351,7 +1385,7 @@ export async function sendSystemEmail(params: {
           to: [safeTo],
           reply_to: safeReplyTo,
           subject: safeSubject,
-          html: params.html,
+          html: wrappedHtml,
           text: params.text,
         }),
         signal: AbortSignal.timeout(10000),
@@ -1397,6 +1431,8 @@ function buildRegistrationSystemEmail(params: {
       'As soon as you set your password and log in, you will automatically receive 7 days of free access to both the AI Meal Scanner and the AI Meal Planner as standard.',
       '',
       'If you did not request this registration, you can safely ignore this email.',
+      '',
+      'JSC Personal Training · 10 Park Road, Raunds, Wellingborough NN9 6JL · https://jscpersonaltraining.co.uk',
     ].join('\n'),
     html: `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
@@ -1502,6 +1538,8 @@ function buildPasswordResetSystemEmail(params: {
       `Or enter this 6-digit password reset code directly in the app: ${params.verificationCode}`,
       '',
       'If you did not request a password reset, no changes have been made and you can safely ignore this email.',
+      '',
+      'JSC Personal Training · 10 Park Road, Raunds, Wellingborough NN9 6JL · https://jscpersonaltraining.co.uk',
     ].join('\n'),
     html: `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
