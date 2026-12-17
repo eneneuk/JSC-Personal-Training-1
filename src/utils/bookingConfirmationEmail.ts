@@ -154,7 +154,7 @@ export async function sendBookingConfirmationEmail(
       : null,
     payload.paymentReference ? `Payment Reference: ${payload.paymentReference}` : null,
     ``,
-    `If you need to reschedule or have any questions prior to your session, please reply to ${safeReplyToEmail} or call/WhatsApp 07714 252 674.`,
+    `If you need to reschedule or have any questions prior to your session, please reply to ${safeReplyToEmail} or call/WhatsApp 07338 875 237.`,
     ``,
     `See you in the studio,`,
     `${senderConfig.senderName}`,

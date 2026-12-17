@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AlertTriangle,
+  Bell,
   Check,
   CheckCircle2,
+  Clock,
   Inbox,
   KeyRound,
   Mail,
@@ -102,6 +104,23 @@ interface EmailRelayStatus {
   serverEmailConfigured: boolean;
   activeSenderEmail: string;
   defaultSenderEmail: string;
+}
+
+interface ScheduledReminderItem {
+  id: string;
+  bookingId: string;
+  bookingReference: string;
+  clientName: string;
+  clientEmail: string;
+  sessionTitle: string;
+  sessionStartIso: string;
+  displayDateTime: string;
+  location: string;
+  status: 'scheduled' | 'cancelled';
+  sent24hAtIso: string | null;
+  sent2hAtIso: string | null;
+  lastManualSentAtIso: string | null;
+  lastError: string | null;
 }
 
 const QUICK_EMAIL_TEMPLATES = [
@@ -205,6 +224,158 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
   });
   const [isUpdatingRelay, setIsUpdatingRelay] = useState<boolean>(false);
   const [testRegRecipient, setTestRegRecipient] = useState<string>(SYSTEM_OUTBOUND_EMAIL);
+
+  // Automated Client Appointment Reminders (24h & 2h via permanent admin@jscpersonaltraining.co.uk)
+  const [remindersEnabled24h, setRemindersEnabled24h] = useState<boolean>(true);
+  const [remindersEnabled2h, setRemindersEnabled2h] = useState<boolean>(true);
+  const [scheduledReminders, setScheduledReminders] = useState<ScheduledReminderItem[]>([]);
+  const [totalAutomatedRemindersSent, setTotalAutomatedRemindersSent] = useState<number>(0);
+  const [isSyncingReminders, setIsSyncingReminders] = useState<boolean>(false);
+  const [sendingReminderId, setSendingReminderId] = useState<string | null>(null);
+
+  const buildSyncableAppointmentsPayload = useCallback(() => {
+    const memberByUid = new Map<string, MemberProfile>();
+    members.forEach((m) => {
+      if (m.uid) memberByUid.set(m.uid, m);
+      if (m.id) memberByUid.set(m.id, m);
+    });
+    const slotById = new Map<string, DiarySlot>();
+    slots.forEach((s) => slotById.set(s.id, s));
+
+    return bookings
+      .map((b) => {
+        const matchedMember = memberByUid.get(b.userId);
+        const clientEmail = (matchedMember?.email || '').trim();
+        if (!clientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) return null;
+        const matchedSlot = slotById.get(b.slotId);
+        return {
+          bookingId: b.id,
+          bookingReference: b.paymentRef || b.id.slice(0, 10).toUpperCase(),
+          clientName: b.userName || matchedMember?.displayName || 'Client',
+          clientEmail,
+          sessionTitle: b.offerTitle || matchedSlot?.offerTitle || 'Personal Training Session',
+          dateIso: b.dateIso || matchedSlot?.dateIso || '',
+          startTime: b.startTime || matchedSlot?.startTime || '09:00',
+          location: matchedSlot?.location || '10 Park Road, Raunds, Northamptonshire NN9 6JL',
+          status: b.status,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [bookings, members, slots]);
+
+  const syncAppointmentReminders = useCallback(async () => {
+    const adminToken = getAdminApiAuthToken();
+    if (!adminToken) return;
+    setIsSyncingReminders(true);
+    try {
+      const appointments = buildSyncableAppointmentsPayload();
+      const resp = await fetch('/api/admin/appointment-reminders/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ appointments }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          enabled24h?: boolean;
+          enabled2h?: boolean;
+          totalAutomatedSent?: number;
+          reminders?: ScheduledReminderItem[];
+        };
+        if (typeof data.enabled24h === 'boolean') setRemindersEnabled24h(data.enabled24h);
+        if (typeof data.enabled2h === 'boolean') setRemindersEnabled2h(data.enabled2h);
+        if (typeof data.totalAutomatedSent === 'number') {
+          setTotalAutomatedRemindersSent(data.totalAutomatedSent);
+        }
+        if (Array.isArray(data.reminders)) {
+          setScheduledReminders(data.reminders);
+        }
+      }
+    } catch {
+      // Ignore transient sync errors
+    } finally {
+      setIsSyncingReminders(false);
+    }
+  }, [buildSyncableAppointmentsPayload]);
+
+  useEffect(() => {
+    void syncAppointmentReminders();
+  }, [syncAppointmentReminders]);
+
+  const handleToggleReminderWindow = async (field: 'enabled24h' | 'enabled2h') => {
+    const adminToken = getAdminApiAuthToken();
+    if (!adminToken) return;
+    const next24 = field === 'enabled24h' ? !remindersEnabled24h : remindersEnabled24h;
+    const next2 = field === 'enabled2h' ? !remindersEnabled2h : remindersEnabled2h;
+    setRemindersEnabled24h(next24);
+    setRemindersEnabled2h(next2);
+    try {
+      const resp = await fetch('/api/admin/appointment-reminders/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ enabled24h: next24, enabled2h: next2 }),
+      });
+      if (resp.ok) {
+        setSuccessBanner(
+          `Automated appointment reminders updated (${next24 ? '24h ON' : '24h OFF'} · ${next2 ? '2h ON' : '2h OFF'}) via ${SYSTEM_OUTBOUND_EMAIL}.`
+        );
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSendAppointmentReminderNow = async (reminder: ScheduledReminderItem) => {
+    const adminToken = getAdminApiAuthToken();
+    if (!adminToken) return;
+    setSendingReminderId(reminder.id);
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    try {
+      const resp = await fetch('/api/admin/appointment-reminders/send-now', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ reminderId: reminder.id }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { error?: string; senderEmail?: string };
+      if (!resp.ok) {
+        setErrorBanner(data.error || 'Could not dispatch appointment reminder right now.');
+      } else {
+        setSuccessBanner(
+          `Appointment reminder sent to ${reminder.clientName} (${reminder.clientEmail}) from ${data.senderEmail || SYSTEM_OUTBOUND_EMAIL}.`
+        );
+        void syncAppointmentReminders();
+      }
+    } catch {
+      setErrorBanner('Network error while dispatching appointment reminder.');
+    } finally {
+      setSendingReminderId(null);
+    }
+  };
+
+  const handleRemoveScheduledReminder = async (reminderId: string) => {
+    const adminToken = getAdminApiAuthToken();
+    if (!adminToken) return;
+    try {
+      const resp = await fetch(`/api/admin/appointment-reminders/${encodeURIComponent(reminderId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (resp.ok) {
+        setScheduledReminders((prev) => prev.filter((r) => r.id !== reminderId));
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const fetchRelayStatus = useCallback(async (forceVerify = false) => {
     try {
@@ -1139,6 +1310,158 @@ export const AdminGmailAndCalendarConsole: React.FC<AdminGmailAndCalendarConsole
               </button>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* SECTION 1B: AUTOMATED CLIENT APPOINTMENT REMINDERS (24/7 via admin@jscpersonaltraining.co.uk) */}
+      {(activeSubTab === 'both' || activeSubTab === 'email_hub') && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-slate-900 text-amber-300 text-[11px] font-mono uppercase tracking-wider font-bold">
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>24/7 Appointment Reminders</span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
+                  <Clock className="w-3 h-3" />
+                  <span>{totalAutomatedRemindersSent} auto-sent</span>
+                </span>
+              </div>
+              <h4 className="text-base font-extrabold text-slate-900">
+                Automated Client Appointment Reminders ({activeMailboxAddress})
+              </h4>
+              <p className="text-xs text-slate-600">
+                Runs continuously on the server using your permanent{' '}
+                <strong className="font-mono">{SYSTEM_OUTBOUND_EMAIL}</strong> SMTP pool (
+                <span className="font-mono">
+                  {SYSTEM_MAIL_HOST}:{SYSTEM_SMTP_PORT}
+                </span>
+                ) to email clients automatically 24 hours and 2 hours before every booked session.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleToggleReminderWindow('enabled24h')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                  remindersEnabled24h
+                    ? 'bg-emerald-600 text-white border-emerald-700'
+                    : 'bg-slate-100 text-slate-600 border-slate-300'
+                }`}
+              >
+                24h Auto-Reminder: {remindersEnabled24h ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleReminderWindow('enabled2h')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                  remindersEnabled2h
+                    ? 'bg-emerald-600 text-white border-emerald-700'
+                    : 'bg-slate-100 text-slate-600 border-slate-300'
+                }`}
+              >
+                2h Auto-Reminder: {remindersEnabled2h ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void syncAppointmentReminders()}
+                disabled={isSyncingReminders}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingReminders ? 'animate-spin' : ''}`} />
+                <span>Sync Diary Bookings</span>
+              </button>
+            </div>
+          </div>
+
+          {scheduledReminders.filter((r) => r.status === 'scheduled').length === 0 ? (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              No upcoming booked client appointments are currently queued. Any new client booking
+              or synced diary appointment with a client email is automatically added here for
+              24-hour and 2-hour email reminders from{' '}
+              <strong className="font-mono">{SYSTEM_OUTBOUND_EMAIL}</strong>.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {scheduledReminders
+                .filter((r) => r.status === 'scheduled')
+                .slice(0, 12)
+                .map((rem) => (
+                  <div
+                    key={rem.id}
+                    className="p-3.5 bg-white hover:bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-extrabold text-slate-900">
+                          {rem.clientName}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {rem.clientEmail}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-700 font-semibold">
+                        {rem.sessionTitle} · <span className="font-mono">{rem.displayDateTime}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] font-bold">
+                        <span
+                          className={`px-2 py-0.5 rounded border ${
+                            rem.sent24hAtIso
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {rem.sent24hAtIso ? '24h Sent' : '24h Queued'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded border ${
+                            rem.sent2hAtIso
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {rem.sent2hAtIso ? '2h Sent' : '2h Queued'}
+                        </span>
+                        {rem.lastManualSentAtIso && (
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                            Manual Reminder Sent
+                          </span>
+                        )}
+                        {rem.lastError && (
+                          <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 truncate max-w-xs">
+                            {rem.lastError}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={sendingReminderId === rem.id}
+                        onClick={() => void handleSendAppointmentReminderNow(rem)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>
+                          {sendingReminderId === rem.id ? 'Sending...' : 'Send Reminder Now'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveScheduledReminder(rem.id)}
+                        className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 text-slate-500 hover:text-rose-600 cursor-pointer"
+                        title="Remove from reminder queue"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
         </div>
       )}
 

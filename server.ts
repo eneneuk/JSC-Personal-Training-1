@@ -8,11 +8,16 @@ import crypto from 'crypto';
 import { registerMealTrackerProRoutes } from './server/mealTrackerProEngine';
 import {
   DEFAULT_SYSTEM_EMAIL_SENDER,
+  authorizeAdminRequest,
   escapeHtml,
   getCoreAuthSecretsStatus,
   registerAuthRoutes,
   sendSystemEmail,
 } from './server/authSystem';
+import {
+  registerAppointmentReminderFromBooking,
+  registerAppointmentReminderRoutes,
+} from './server/appointmentReminders';
 import {
   consumeFairUsageQuota,
   getAllFairUsageSnapshots,
@@ -3609,6 +3614,18 @@ Return ONLY valid JSON matching this exact structure:
         html: safeHtml,
       });
 
+      // Automatically register 24-hour and 2-hour appointment reminders from admin@jscpersonaltraining.co.uk
+      const scheduledRemindersCount = registerAppointmentReminderFromBooking({
+        bookingReference,
+        clientName,
+        clientEmail,
+        sessionTitle,
+        sessionDatesAndTimes: Array.isArray(body.sessionDatesAndTimes)
+          ? body.sessionDatesAndTimes.map((s: unknown) => String(s || ''))
+          : [],
+        location: typeof body.location === 'string' ? body.location : undefined,
+      });
+
       res.status(200).json({
         ok: true,
         deliveryStatus: dispatch.delivered ? 'sent' : 'logged_awaiting_smtp',
@@ -3620,6 +3637,7 @@ Return ONLY valid JSON matching this exact structure:
         senderEmail: dispatch.senderEmail || safeSenderEmail,
         replyToEmail: safeReplyToEmail,
         subject,
+        scheduledRemindersCount,
         dispatchedAtIso: new Date().toISOString(),
       });
     } catch (error) {
@@ -4315,6 +4333,7 @@ Instructions:
 
   // Email-only Authentication, Verified Registration & Password Reset Routes
   registerAuthRoutes(app);
+  registerAppointmentReminderRoutes(app, authorizeAdminRequest);
 
   // AI Meal Tracker Pro — 14-Day Budgeted Meal Planner, Recipes & Local Supermarket Price Finder
   registerMealTrackerProRoutes(app, getAiClient);

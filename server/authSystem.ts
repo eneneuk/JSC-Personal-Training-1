@@ -659,7 +659,7 @@ async function verifyAuthorizedAdminFirebaseIdToken(
   }
 }
 
-async function authorizeAdminRequest(req: Request): Promise<{
+export async function authorizeAdminRequest(req: Request): Promise<{
   authorized: boolean;
   emailAddress?: string;
   googleAccessToken?: string;
@@ -1309,6 +1309,78 @@ function wrapEmailHtmlDocument(innerHtml: string, subject: string): string {
   ].join('\n');
 }
 
+type PooledSmtpTransporter = ReturnType<typeof nodemailer.createTransport>;
+let pooledSmtpTransporter: PooledSmtpTransporter | null = null;
+let pooledSmtpSignature = '';
+let permanentMailboxKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+
+function getPooledSmtpTransporter(
+  cfg: SystemSmtpConfig,
+  senderDomain: string
+): PooledSmtpTransporter {
+  const sig = `${cfg.host}|${cfg.port}|${cfg.secure}|${cfg.user}|${crypto
+    .createHash('sha256')
+    .update(cfg.pass)
+    .digest('hex')
+    .slice(0, 16)}`;
+  if (pooledSmtpTransporter && pooledSmtpSignature === sig) {
+    return pooledSmtpTransporter;
+  }
+  if (pooledSmtpTransporter) {
+    try {
+      pooledSmtpTransporter.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+  pooledSmtpTransporter = nodemailer.createTransport({
+    pool: true,
+    maxConnections: 3,
+    maxMessages: Infinity,
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    name: senderDomain,
+    auth: {
+      user: cfg.user,
+      pass: cfg.pass,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
+  });
+  pooledSmtpSignature = sig;
+  return pooledSmtpTransporter;
+}
+
+function resetPooledSmtpTransporter(): void {
+  if (pooledSmtpTransporter) {
+    try {
+      pooledSmtpTransporter.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+  pooledSmtpTransporter = null;
+  pooledSmtpSignature = '';
+}
+
+export function startPermanentMailboxKeepalive(): void {
+  if (permanentMailboxKeepaliveTimer) return;
+  const runHeartbeat = async () => {
+    const cfg = getSystemSmtpConfig();
+    if (!cfg.host || !cfg.user || !cfg.pass) return;
+    await Promise.allSettled([verifyPermanentSmtp(true), verifyPermanentImap(true)]);
+  };
+  // Warm up permanent SMTP (465) + IMAP (993) login shortly after boot and keep alive every 15 minutes
+  setTimeout(() => {
+    void runHeartbeat();
+  }, 4000);
+  permanentMailboxKeepaliveTimer = setInterval(() => {
+    void runHeartbeat();
+  }, 15 * 60 * 1000);
+}
+
 export async function sendSystemEmail(params: {
   to: string;
   subject: string;
@@ -1334,38 +1406,49 @@ export async function sendSystemEmail(params: {
   const generatedMessageId = `<${crypto.randomBytes(12).toString('hex')}@${senderDomain}>`;
   let lastError: string | undefined;
 
-  // Priority 1: Dedicated SiteGround SMTP (admin@jscpersonaltraining.co.uk via gukm1092.siteground.biz:465)
+  // Priority 1: Dedicated SiteGround SMTP permanent pool (admin@jscpersonaltraining.co.uk via gukm1092.siteground.biz:465)
   if (cfg.host && cfg.user && cfg.pass) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: cfg.host,
-        port: cfg.port,
-        secure: cfg.secure,
-        name: senderDomain,
-        auth: {
-          user: cfg.user,
-          pass: cfg.pass,
-        },
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000,
-      });
-      await transporter.sendMail({
-        from: cfg.fromHeader,
-        to: safeTo,
-        replyTo: safeReplyTo,
-        subject: safeSubject,
-        html: wrappedHtml,
-        text: params.text,
-        messageId: generatedMessageId,
-        envelope: {
-          from: cfg.user,
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const transporter = getPooledSmtpTransporter(cfg, senderDomain);
+        await transporter.sendMail({
+          from: cfg.fromHeader,
           to: safeTo,
-        },
-      });
-      return { delivered: true, provider: 'smtp', senderEmail: cfg.user };
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : 'SMTP delivery failed';
+          replyTo: safeReplyTo,
+          subject: safeSubject,
+          html: wrappedHtml,
+          text: params.text,
+          messageId: generatedMessageId,
+          envelope: {
+            from: cfg.user,
+            to: safeTo,
+          },
+        });
+        cachedSmtpVerification = {
+          verified: true,
+          checkedAtMs: Date.now(),
+          senderEmail: cfg.user,
+          host: cfg.host,
+          port: cfg.port,
+          error: null,
+        };
+        // Best-effort async copy to SiteGround IMAP Sent folder so all automated emails appear in Sent
+        void appendSentCopyToSitegroundImap({
+          to: safeTo,
+          replyTo: safeReplyTo,
+          subject: safeSubject,
+          html: wrappedHtml,
+          text: params.text,
+        });
+        return { delivered: true, provider: 'smtp', senderEmail: cfg.user };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'SMTP delivery failed';
+        resetPooledSmtpTransporter();
+        const lower = lastError.toLowerCase();
+        const isAuthError =
+          lower.includes('535') || lower.includes('invalid login') || lower.includes('eauth');
+        if (isAuthError) break;
+      }
     }
   } else {
     lastError = `Mailbox password is not set yet. Add ADMIN_EMAIL_PASSWORD for ${cfg.user} (${cfg.host}:${cfg.port}) in Settings → Secrets or your hosting Environment Variables.`;
@@ -3148,4 +3231,7 @@ export function registerAuthRoutes(app: Express): void {
     saveAuthStore(store);
     res.status(200).json({ ok: true, saved: true, redemption: record });
   });
+
+  // Maintain permanent 24/7 authentication with admin@jscpersonaltraining.co.uk (gukm1092.siteground.biz)
+  startPermanentMailboxKeepalive();
 }
