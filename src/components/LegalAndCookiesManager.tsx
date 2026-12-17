@@ -177,7 +177,7 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
             </h1>
             <p className="text-xs text-slate-500">
               Last Updated: {LAST_UPDATED_LABEL} · Address: 10 Park Road, Raunds, Northamptonshire
-              NN9 6JL · Contact: admin@jscpersonaltraining.co.uk · Tel: 07425 252 351
+              NN9 6JL · Contact: admin@jscpersonaltraining.co.uk · Tel: 07338 875 237
             </p>
           </header>
 
@@ -520,7 +520,7 @@ export const LegalPolicyPageView: React.FC<LegalPolicyPageViewProps> = ({
                 >
                   admin@jscpersonaltraining.co.uk
                 </a>{' '}
-                or call 07425 252 351.
+                or call 07338 875 237.
               </p>
             </section>
           </div>

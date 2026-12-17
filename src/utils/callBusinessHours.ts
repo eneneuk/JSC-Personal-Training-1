@@ -28,8 +28,8 @@ export const DEFAULT_CALL_BUSINESS_HOURS: CallBusinessHoursConfig = {
   sundayEnabled: true,
   sundayStart: '10:00',
   sundayEnd: '15:00',
-  phoneNumberDisplay: '07425 252 351',
-  phoneNumberDial: '07425252351',
+  phoneNumberDisplay: '07338 875 237',
+  phoneNumberDial: '07338875237',
 };
 
 export function loadCallBusinessHoursConfig(): CallBusinessHoursConfig {
@@ -92,11 +92,11 @@ export function loadCallBusinessHoursConfig(): CallBusinessHoursConfig {
           ? parsed.sundayEnd
           : DEFAULT_CALL_BUSINESS_HOURS.sundayEnd,
       phoneNumberDisplay:
-        rawDisplay && rawDisplay !== '07770 777 777'
+        rawDisplay && rawDisplay !== '07770 777 777' && rawDisplay !== '07425 252 351'
           ? rawDisplay
           : DEFAULT_CALL_BUSINESS_HOURS.phoneNumberDisplay,
       phoneNumberDial:
-        rawDial && rawDial !== '07770777777'
+        rawDial && rawDial !== '07770777777' && rawDial !== '07425252351'
           ? rawDial
           : DEFAULT_CALL_BUSINESS_HOURS.phoneNumberDial,
     };

@@ -15757,7 +15757,7 @@ export default function App() {
                 const activeGroup =
                   WHATSAPP_SQUAD_GROUPS.find((g) => g.id === selectedWhatsAppGroupId) ||
                   WHATSAPP_SQUAD_GROUPS[0];
-                const waDirectUrl = `https://wa.me/447425252351?text=${encodeURIComponent(
+                const waDirectUrl = `https://wa.me/447338875237?text=${encodeURIComponent(
                   `Hi Coach Collett! Please add me to the "${activeGroup.title}" WhatsApp group.${
                     whatsAppMemberName.trim() ? ` My name is ${whatsAppMemberName.trim()}.` : ''
                   }`

@@ -669,6 +669,90 @@ function extToMime(ext: string): string {
   return 'image/png';
 }
 
+function mimeToExt(mime: string): string {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('webp')) return 'webp';
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
+  return 'png';
+}
+
+const inFlightDishImageGenerations = new Map<string, Promise<string | null>>();
+let activeDishImageCalls = 0;
+const MAX_CONCURRENT_DISH_IMAGE_CALLS = 4;
+const dishImageSlotWaiters: Array<() => void> = [];
+
+async function withDishImageConcurrencySlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeDishImageCalls >= MAX_CONCURRENT_DISH_IMAGE_CALLS) {
+    await new Promise<void>((resolve) => {
+      dishImageSlotWaiters.push(resolve);
+    });
+  }
+  activeDishImageCalls += 1;
+  try {
+    return await task();
+  } finally {
+    activeDishImageCalls -= 1;
+    const next = dishImageSlotWaiters.shift();
+    if (next) next();
+  }
+}
+
+function extractGeneratedImageFromInteraction(interaction: unknown): {
+  data: string;
+  mimeType: string;
+} | null {
+  const obj = interaction as {
+    output_image?: { data?: string; mime_type?: string };
+    steps?: Array<{
+      type?: string;
+      content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+    }>;
+  } | null;
+
+  if (obj?.output_image?.data) {
+    return {
+      data: obj.output_image.data,
+      mimeType: obj.output_image.mime_type || 'image/png',
+    };
+  }
+  for (const step of obj?.steps ?? []) {
+    if (step?.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block?.type === 'image' && block.data) {
+          return {
+            data: block.data,
+            mimeType: block.mime_type || 'image/png',
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function buildRecipeDishPhotoPrompt(params: {
+  title: string;
+  slot?: string;
+  cuisineStyle: string;
+  primaryProtein: string;
+  ingredients: Array<{ name: string; quantityLabel?: string }>;
+}): string {
+  const ingredientList = params.ingredients
+    .slice(0, 9)
+    .map((i) => (i.quantityLabel ? `${i.name} (${i.quantityLabel})` : i.name))
+    .join(', ');
+  const slotContext = params.slot ? `${params.slot} dish` : 'meal';
+  return [
+    `Appetising, ultra-realistic editorial food photography of "${params.title}" — a freshly prepared ${params.cuisineStyle} ${slotContext}.`,
+    params.primaryProtein ? `Primary protein featured clearly on the plate: ${params.primaryProtein}.` : '',
+    ingredientList ? `Visible freshly cooked recipe ingredients: ${ingredientList}.` : '',
+    'Served on a clean stoneware plate or ceramic bowl on a warm natural wood or matte slate kitchen surface, soft directional natural daylight from the side, crisp textures, subtle steam on warm dishes, shallow depth of field, 45-degree dining angle, horizontal 16:9 framing.',
+    'Strictly food only: no text, no labels, no logos, no watermarks, no calories overlay, no hands, no borders.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 type CarbVariantStyle = 'standard' | 'rice' | 'potato' | 'couscous' | 'wrap' | 'penne';
 
 const CARB_VARIANT_DEFS: Record<
@@ -3262,13 +3346,15 @@ Write a brief assumed description in UK English for: "${cleanLabel}".`;
   });
 
   // =========================================================================
-  // 6. SERVE CACHED DISH PHOTO (BASIC API KEY MODE — NO PAID IMAGE MODEL CALLS)
+  // 6. GENERATE & CACHE RECIPE-ACCURATE DISH PHOTO VIA GEMINI INTERACTIONS API
   // =========================================================================
   app.post('/api/meal-tracker-pro/generate-dish-image', async (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       title?: string;
+      slot?: string;
       cuisineStyle?: string;
       primaryProtein?: string;
+      forceRegenerate?: boolean;
       ingredients?: Array<{ name?: string; quantityLabel?: string; category?: string; item?: string }>;
     };
 
@@ -3278,38 +3364,156 @@ Write a brief assumed description in UK English for: "${cleanLabel}".`;
       return;
     }
 
+    const slot = String(body.slot || '').trim().slice(0, 30);
     const cuisineStyle = String(body.cuisineStyle || 'Healthy British').trim().slice(0, 60);
     const primaryProtein = String(body.primaryProtein || '').trim().slice(0, 80);
+    const forceRegenerate = Boolean(body.forceRegenerate);
 
     const parsedIngredients = Array.isArray(body.ingredients)
       ? body.ingredients
           .map((i) => ({
             name: String(i?.name || i?.item || '').trim(),
+            quantityLabel: String(i?.quantityLabel || '').trim(),
           }))
           .filter((i) => Boolean(i.name))
       : [];
 
-    const existingUrl = resolveCachedDishImageUrl({
+    const cacheParams = {
       title,
       cuisineStyle,
       primaryProtein,
       ingredients: parsedIngredients,
-    });
+    };
 
-    if (existingUrl) {
-      res.status(200).json({
-        imageUrl: existingUrl,
-        cached: true,
-        basicKeyMode: true,
+    if (!forceRegenerate) {
+      const existingUrl = resolveCachedDishImageUrl(cacheParams);
+      if (existingUrl) {
+        res.status(200).json({
+          imageUrl: existingUrl,
+          cached: true,
+        });
+        return;
+      }
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({
+        imageUrl: null,
+        cached: false,
+        error: 'Gemini API key is not configured on the server.',
       });
       return;
     }
 
-    // Paid-only Gemini image generation models are disabled in basic API key mode.
-    res.status(200).json({
-      imageUrl: null,
-      cached: false,
-      basicKeyMode: true,
-    });
+    const hash = getDishImageHash(buildDishImageCacheKey(cacheParams));
+
+    const runGeneration = async (): Promise<string | null> => {
+      const prompt = buildRecipeDishPhotoPrompt({
+        title,
+        slot,
+        cuisineStyle,
+        primaryProtein,
+        ingredients: parsedIngredients,
+      });
+
+      const attemptOnce = async (): Promise<{ data: string; mimeType: string } | null> => {
+        const interaction = await withAiTimeout(
+          ai.interactions.create({
+            model: 'gemini-3.1-flash-lite-image',
+            input: prompt,
+            response_format: {
+              type: 'image',
+              aspect_ratio: '16:9',
+            },
+            store: false,
+          }),
+          38000
+        );
+        return extractGeneratedImageFromInteraction(interaction);
+      };
+
+      let generated: { data: string; mimeType: string } | null = null;
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          generated = await withDishImageConcurrencySlot(attemptOnce);
+          if (generated?.data) break;
+        } catch (err) {
+          lastErr = err;
+          const isAuthOrInvalid =
+            err instanceof Error &&
+            (err.message.includes('API_KEY_INVALID') || err.message.includes('PERMISSION_DENIED'));
+          if (isAuthOrInvalid) break;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 1100));
+          }
+        }
+      }
+
+      if (!generated?.data) {
+        if (lastErr) {
+          console.error('[AI Meal Planner Dish Image] Generation failed:', lastErr);
+        }
+        return null;
+      }
+
+      const ext = mimeToExt(generated.mimeType);
+      const filename = `${hash}.${ext}`;
+      const filePath = path.join(DISH_IMAGE_CACHE_DIR, filename);
+      try {
+        fs.mkdirSync(DISH_IMAGE_CACHE_DIR, { recursive: true });
+        // Remove any previous cached extension for this hash if regenerating
+        for (const oldExt of ['png', 'jpg', 'jpeg', 'webp']) {
+          if (oldExt !== ext) {
+            const oldPath = path.join(DISH_IMAGE_CACHE_DIR, `${hash}.${oldExt}`);
+            if (fs.existsSync(oldPath)) {
+              fs.unlinkSync(oldPath);
+            }
+          }
+        }
+        fs.writeFileSync(filePath, Buffer.from(generated.data, 'base64'));
+        diskDishImageFilesByHash.set(hash, filename);
+        return `/api/meal-tracker-pro/dish-images/${filename}${forceRegenerate ? `?v=${Date.now()}` : ''}`;
+      } catch (fsErr) {
+        console.error('[AI Meal Planner Dish Image] Failed to persist disk cache:', fsErr);
+        return `data:${generated.mimeType};base64,${generated.data}`;
+      }
+    };
+
+    try {
+      let pending = !forceRegenerate ? inFlightDishImageGenerations.get(hash) : undefined;
+      if (!pending) {
+        pending = runGeneration().finally(() => {
+          if (inFlightDishImageGenerations.get(hash) === pending) {
+            inFlightDishImageGenerations.delete(hash);
+          }
+        });
+        inFlightDishImageGenerations.set(hash, pending);
+      }
+
+      const imageUrl = await pending;
+      if (!imageUrl) {
+        res.status(502).json({
+          imageUrl: null,
+          cached: false,
+          error: 'Could not generate a dish photo right now. Please try again.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        imageUrl,
+        cached: false,
+      });
+    } catch (err) {
+      console.error('[AI Meal Planner Dish Image] Unexpected error:', err);
+      res.status(502).json({
+        imageUrl: null,
+        cached: false,
+        error: err instanceof Error ? err.message : 'Dish photo generation failed.',
+      });
+    }
   });
 }

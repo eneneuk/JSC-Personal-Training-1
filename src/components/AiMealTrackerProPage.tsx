@@ -693,6 +693,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
   const [newMeatOptionName, setNewMeatOptionName] = useState<string>('');
   const [isAddingCustomMeat, setIsAddingCustomMeat] = useState<boolean>(false);
   const [isResetPlannerModalOpen, setIsResetPlannerModalOpen] = useState<boolean>(false);
+  const [isLocationConsentModalOpen, setIsLocationConsentModalOpen] = useState<boolean>(false);
+  const locationConsentResolverRef = useRef<((choice: 'allow' | 'skip' | 'cancel') => void) | null>(
+    null
+  );
 
   // Two-stage AI Flow State
   const [isInterpreting, setIsInterpreting] = useState<boolean>(false);
@@ -758,11 +762,18 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     return {};
   });
   const [brokenDishImageUrls, setBrokenDishImageUrls] = useState<Record<string, boolean>>({});
+  const [generatingDishImageKeys, setGeneratingDishImageKeys] = useState<Record<string, boolean>>({});
+  const [failedDishImageKeys, setFailedDishImageKeys] = useState<Record<string, boolean>>({});
 
   const dishImagesByKeyRef = useRef<Record<string, string>>(dishImagesByKey);
   useEffect(() => {
     dishImagesByKeyRef.current = dishImagesByKey;
   }, [dishImagesByKey]);
+  const brokenDishImageUrlsRef = useRef<Record<string, boolean>>(brokenDishImageUrls);
+  useEffect(() => {
+    brokenDishImageUrlsRef.current = brokenDishImageUrls;
+  }, [brokenDishImageUrls]);
+  const inFlightDishImageKeysRef = useRef<Set<string>>(new Set());
 
   const autoExcludedMeatIdsRef = useRef<Set<string>>(new Set());
 
@@ -1747,10 +1758,30 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     }
   };
 
+  const promptLocationConsentForSupermarkets = (): Promise<'allow' | 'skip' | 'cancel'> => {
+    return new Promise((resolve) => {
+      locationConsentResolverRef.current = resolve;
+      setIsLocationConsentModalOpen(true);
+    });
+  };
+
+  const handleResolveLocationConsent = (choice: 'allow' | 'skip' | 'cancel') => {
+    setIsLocationConsentModalOpen(false);
+    const resolver = locationConsentResolverRef.current;
+    locationConsentResolverRef.current = null;
+    if (resolver) {
+      resolver(choice);
+    }
+  };
+
   // ONLY invoked when user clicks "Generate 14 Day Meal Planner":
   // Reuses previously saved location silently if user is still on the same IP / believed same location.
-  // Otherwise requests browser location exclusively for this AI Meal Planner schedule.
-  const ensureScheduleLocationOnGenerate = async (): Promise<PlannerLocationContext> => {
+  // Otherwise explains that temporary geographical location access is needed to Find Local Supermarket Costs
+  // and Stock Availability only, then requests browser geolocation if the user allows it.
+  const ensureScheduleLocationOnGenerate = async (): Promise<{
+    location: PlannerLocationContext;
+    cancelled: boolean;
+  }> => {
     const storedLoc = readSavedPlannerLocationFromStorage();
     const candidateLoc =
       plannerLocation.permissionState === 'granted' || plannerLocation.permissionState === 'manual'
@@ -1780,13 +1811,21 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
           setLocalAreaQuery(refreshed.locationQuery || refreshed.displayLabel);
         }
         writeSavedPlannerLocationToStorage(refreshed);
-        return refreshed;
+        return { location: refreshed, cancelled: false };
       }
     }
 
-    // First-time generation or IP address changed -> request browser geolocation now
+    // First-time generation or IP address changed -> explain why temporary location access is needed first
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      return candidateLoc || DEFAULT_PLANNER_LOCATION;
+      return { location: candidateLoc || DEFAULT_PLANNER_LOCATION, cancelled: false };
+    }
+
+    const consentChoice = await promptLocationConsentForSupermarkets();
+    if (consentChoice === 'cancel') {
+      return { location: candidateLoc || DEFAULT_PLANNER_LOCATION, cancelled: true };
+    }
+    if (consentChoice === 'skip') {
+      return { location: candidateLoc || DEFAULT_PLANNER_LOCATION, cancelled: false };
     }
 
     setIsResolvingLocation(true);
@@ -1807,9 +1846,9 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         fallbackIpHash: currentIpHash,
       });
       if (resolved) {
-        return resolved;
+        return { location: resolved, cancelled: false };
       }
-      return candidateLoc || DEFAULT_PLANNER_LOCATION;
+      return { location: candidateLoc || DEFAULT_PLANNER_LOCATION, cancelled: false };
     } catch (err) {
       const geoErr = err as GeolocationPositionError | undefined;
       if (candidateLoc) {
@@ -1819,14 +1858,14 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
         };
         setPlannerLocation(retained);
         writeSavedPlannerLocationToStorage(retained);
-        return retained;
+        return { location: retained, cancelled: false };
       }
       const fallbackLoc: PlannerLocationContext = {
         ...DEFAULT_PLANNER_LOCATION,
         permissionState: geoErr?.code === 1 ? 'denied' : 'prompt',
       };
       setPlannerLocation(fallbackLoc);
-      return fallbackLoc;
+      return { location: fallbackLoc, cancelled: false };
     } finally {
       setIsResolvingLocation(false);
     }
@@ -2154,12 +2193,17 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       });
       return;
     }
-    setIsInterpreting(true);
     setStatusBanner(null);
     try {
-      // Request browser location ONLY now (on clicking Generate 14 Day Meal Planner),
-      // and skip prompting if a previous location is saved for the same IP / believed same location.
-      const activeLoc = await ensureScheduleLocationOnGenerate();
+      // Request temporary browser location ONLY now (on clicking Generate 14 Day Meal Planner),
+      // explaining it is needed to Find Local Supermarket Costs and Stock Availability only,
+      // and skipping the prompt if a previous location is saved for the same IP / believed same location.
+      const locResult = await ensureScheduleLocationOnGenerate();
+      if (locResult.cancelled) {
+        return;
+      }
+      setIsInterpreting(true);
+      const activeLoc = locResult.location;
       const questionnaireWithLoc: ProQuestionnaireInput = {
         ...currentQuestionnaire,
         plannerLocation: activeLoc,
@@ -2833,9 +2877,101 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
     return null;
   };
 
+  const requestDishImageForMeal = async (
+    meal: ProMealRecipe,
+    options?: { forceRegenerate?: boolean }
+  ): Promise<string | null> => {
+    const forceRegenerate = Boolean(options?.forceRegenerate);
+    const key = getDishPhotoCacheKey(meal);
+
+    if (!forceRegenerate) {
+      const existingCached = dishImagesByKeyRef.current[key];
+      if (existingCached && !brokenDishImageUrlsRef.current[existingCached]) {
+        return existingCached;
+      }
+      if (
+        meal.dishImageUrl &&
+        !meal.dishImageUrl.startsWith('data:image/svg+xml;utf8,') &&
+        !brokenDishImageUrlsRef.current[meal.dishImageUrl]
+      ) {
+        return meal.dishImageUrl;
+      }
+      if (inFlightDishImageKeysRef.current.has(key)) {
+        return null;
+      }
+    }
+
+    inFlightDishImageKeysRef.current.add(key);
+    setGeneratingDishImageKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+    setFailedDishImageKeys((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+
+    try {
+      const response = await fetch('/api/meal-tracker-pro/generate-dish-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: meal.title,
+          slot: meal.slot,
+          cuisineStyle: meal.cuisineStyle,
+          primaryProtein: meal.primaryProtein,
+          forceRegenerate,
+          ingredients: (meal.ingredients || []).map((i) => ({
+            name: i.name,
+            quantityLabel: i.quantityLabel,
+            category: i.category,
+          })),
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        imageUrl?: string | null;
+        error?: string;
+      };
+      if (response.ok && data?.imageUrl) {
+        const nextUrl = data.imageUrl;
+        setBrokenDishImageUrls((prev) => {
+          if (!prev[nextUrl]) return prev;
+          const next = { ...prev };
+          delete next[nextUrl];
+          brokenDishImageUrlsRef.current = next;
+          return next;
+        });
+        setDishImagesByKey((prev) => {
+          const next = { ...prev, [key]: nextUrl };
+          dishImagesByKeyRef.current = next;
+          persistCachedDishImages(next);
+          return next;
+        });
+        return nextUrl;
+      }
+      setFailedDishImageKeys((prev) => ({ ...prev, [key]: true }));
+      return null;
+    } catch {
+      setFailedDishImageKeys((prev) => ({ ...prev, [key]: true }));
+      return null;
+    } finally {
+      inFlightDishImageKeysRef.current.delete(key);
+      setGeneratingDishImageKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
   const handleBrokenDishImage = (meal: ProMealRecipe, brokenUrl: string) => {
     const key = getDishPhotoCacheKey(meal);
-    setBrokenDishImageUrls((prev) => (prev[brokenUrl] ? prev : { ...prev, [brokenUrl]: true }));
+    setBrokenDishImageUrls((prev) => {
+      if (prev[brokenUrl]) return prev;
+      const next = { ...prev, [brokenUrl]: true };
+      brokenDishImageUrlsRef.current = next;
+      return next;
+    });
     setDishImagesByKey((prev) => {
       if (prev[key] !== brokenUrl) return prev;
       const next = { ...prev };
@@ -2844,7 +2980,120 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
       persistCachedDishImages(next);
       return next;
     });
+    // Self-heal stale/missing cached image files by regenerating cleanly on the server
+    if (!inFlightDishImageKeysRef.current.has(key)) {
+      void requestDishImageForMeal(meal, { forceRegenerate: true });
+    }
   };
+
+  // Automatically generate recipe-based photos for every meal in the 14-day plan,
+  // prioritising the currently visible week first with controlled concurrency.
+  useEffect(() => {
+    if (!generatedPlan || !Array.isArray(generatedPlan.days) || generatedPlan.days.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    const orderedDays =
+      plannerWeekView === 'week2'
+        ? [
+            ...generatedPlan.days.filter((d) => d.weekNumber === 2),
+            ...generatedPlan.days.filter((d) => d.weekNumber === 1),
+          ]
+        : [...generatedPlan.days];
+
+    const seenKeys = new Set<string>();
+    const queue: ProMealRecipe[] = [];
+    for (const day of orderedDays) {
+      for (const slot of ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const) {
+        const meal = day.meals[slot];
+        if (!meal) continue;
+        const key = getDishPhotoCacheKey(meal);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        const existingCached = dishImagesByKeyRef.current[key];
+        const hasValidCached = Boolean(
+          existingCached && !brokenDishImageUrlsRef.current[existingCached]
+        );
+        const hasValidInline = Boolean(
+          meal.dishImageUrl &&
+            !meal.dishImageUrl.startsWith('data:image/svg+xml;utf8,') &&
+            !brokenDishImageUrlsRef.current[meal.dishImageUrl]
+        );
+        if (!hasValidCached && !hasValidInline) {
+          queue.push(meal);
+        }
+      }
+    }
+
+    if (queue.length === 0) return;
+
+    let cursor = 0;
+    const WORKER_COUNT = 3;
+    const runWorker = async () => {
+      while (!cancelled) {
+        const idx = cursor++;
+        if (idx >= queue.length) break;
+        const meal = queue[idx];
+        await requestDishImageForMeal(meal);
+      }
+    };
+
+    for (let w = 0; w < Math.min(WORKER_COUNT, queue.length); w++) {
+      void runWorker();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [generatedPlan, plannerWeekView]);
+
+  // Immediately prioritise generating the photo when opening or updating a recipe in the modal
+  useEffect(() => {
+    if (!activeModalRecipe) return;
+    const key = getDishPhotoCacheKey(activeModalRecipe);
+    const existingCached = dishImagesByKeyRef.current[key];
+    const hasValidCached = Boolean(
+      existingCached && !brokenDishImageUrlsRef.current[existingCached]
+    );
+    const hasValidInline = Boolean(
+      activeModalRecipe.dishImageUrl &&
+        !activeModalRecipe.dishImageUrl.startsWith('data:image/svg+xml;utf8,') &&
+        !brokenDishImageUrlsRef.current[activeModalRecipe.dishImageUrl]
+    );
+    if (!hasValidCached && !hasValidInline) {
+      void requestDishImageForMeal(activeModalRecipe);
+    }
+  }, [activeModalRecipe]);
+
+  // Also ensure saved recipes load their dish photos when viewing the Saved Recipes tab
+  useEffect(() => {
+    if (activeWorkspaceTab !== 'saved_recipes' || savedRecipes.length === 0) return;
+    let cancelled = false;
+    const missing = savedRecipes.filter((rec) => {
+      const key = getDishPhotoCacheKey(rec);
+      const cached = dishImagesByKeyRef.current[key];
+      const hasCached = Boolean(cached && !brokenDishImageUrlsRef.current[cached]);
+      const hasInline = Boolean(
+        rec.dishImageUrl &&
+          !rec.dishImageUrl.startsWith('data:image/svg+xml;utf8,') &&
+          !brokenDishImageUrlsRef.current[rec.dishImageUrl]
+      );
+      return !hasCached && !hasInline;
+    });
+    if (missing.length === 0) return;
+
+    let idx = 0;
+    const run = async () => {
+      while (!cancelled && idx < missing.length) {
+        const rec = missing[idx++];
+        await requestDishImageForMeal(rec);
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspaceTab, savedRecipes]);
 
   const activeModalDishPhotoUrl = useMemo(() => {
     if (!activeModalRecipe) return null;
@@ -4779,9 +5028,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="text-xs text-slate-600">
                 <strong>Local Supermarket Schedule:</strong> Clicking{' '}
-                <strong>Generate 14 Day Meal Planner</strong> requests your location for this
-                schedule only (reusing your previous area automatically when unchanged) to tailor
-                meals, stocked produce, cut quality, and local supermarket prices.
+                <strong>Generate 14 Day Meal Planner</strong> asks for temporary access to your
+                geographical location — needed to{' '}
+                <strong>Find Local Supermarket Costs and Stock Availability only</strong> (reused
+                automatically while your location is unchanged).
               </div>
               <button
                 type="button"
@@ -5433,6 +5683,7 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                   type="button"
                   onClick={handleUseBrowserGeolocation}
                   disabled={isDetectingGeo}
+                  title="Temporary geographical location access — needed to Find Local Supermarket Costs and Stock Availability only"
                   className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isDetectingGeo ? 'Locating...' : 'Refresh My Location'}
@@ -5640,14 +5891,17 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                         {(['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const).map((slot) => {
                           const meal = day.meals[slot];
                           const saved = isRecipeSaved(meal);
+                          const dishKey = getDishPhotoCacheKey(meal);
                           const exactGeminiPhotoUrl = getDishPhotoForRecipe(meal);
+                          const isGeneratingThisPhoto = Boolean(generatingDishImageKeys[dishKey]);
+                          const hasFailedThisPhoto = Boolean(failedDishImageKeys[dishKey]);
                           return (
                             <div
                               key={slot}
                               className="rounded-xl border border-slate-200 overflow-hidden flex flex-col justify-between gap-2.5 hover:border-slate-400 transition-colors bg-white"
                             >
                               <div>
-                                {exactGeminiPhotoUrl && (
+                                {exactGeminiPhotoUrl ? (
                                   <button
                                     type="button"
                                     onClick={() => openRecipeModal(day.dayNumber, slot, false)}
@@ -5663,6 +5917,43 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                                     />
                                   </button>
+                                ) : (
+                                  <div
+                                    onClick={() => openRecipeModal(day.dayNumber, slot, false)}
+                                    className="relative w-full aspect-video bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 overflow-hidden flex flex-col items-center justify-center gap-1.5 px-3 text-center cursor-pointer"
+                                  >
+                                    {hasFailedThisPhoto ? (
+                                      <>
+                                        <ChefHat className="w-5 h-5 text-amber-300/80" />
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void requestDishImageForMeal(meal, {
+                                              forceRegenerate: true,
+                                            });
+                                          }}
+                                          className="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-3 h-3" />
+                                          <span>Retry Meal Photo</span>
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Loader2
+                                          className={`w-5 h-5 text-amber-300 ${
+                                            isGeneratingThisPhoto ? 'animate-spin' : 'animate-pulse'
+                                          }`}
+                                        />
+                                        <span className="text-[11px] font-semibold text-slate-200">
+                                          {isGeneratingThisPhoto
+                                            ? 'Generating recipe photo...'
+                                            : 'Preparing recipe photo...'}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
                                 )}
 
                                 <div className="p-3.5 pb-0 space-y-1.5">
@@ -6673,11 +6964,26 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {savedRecipes.map((rec) => (
+              {savedRecipes.map((rec) => {
+                const savedPhotoUrl = getDishPhotoForRecipe(rec);
+                return (
                 <div
                   key={rec.id}
-                  className="p-4 rounded-xl border border-slate-200 space-y-2.5 flex flex-col justify-between"
+                  className="rounded-xl border border-slate-200 overflow-hidden flex flex-col justify-between bg-white"
                 >
+                  {savedPhotoUrl && (
+                    <div className="relative w-full aspect-video bg-slate-900 overflow-hidden">
+                      <img
+                        src={savedPhotoUrl}
+                        alt={rec.title}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        onError={() => handleBrokenDishImage(rec, savedPhotoUrl)}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                       <span className="font-bold uppercase">
@@ -6728,8 +7034,10 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                  </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -6766,36 +7074,80 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 space-y-5">
-              {activeModalDishPhotoUrl ? (
-                <div className="relative aspect-video w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-950">
-                  <img
-                    src={activeModalDishPhotoUrl}
-                    alt={activeModalRecipe.title}
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      handleBrokenDishImage(activeModalRecipe, activeModalDishPhotoUrl)
-                    }
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-4 py-3 flex items-center justify-between gap-2">
-                    <span className="text-xs text-slate-100 font-medium truncate">
-                      {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-slate-200 bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 px-4 py-3.5 text-white flex items-center gap-3">
-                  <ChefHat className="w-6 h-6 text-amber-300 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">
-                      {activeModalRecipe.title}
+              {(() => {
+                const modalDishKey = getDishPhotoCacheKey(activeModalRecipe);
+                const isModalPhotoGenerating = Boolean(generatingDishImageKeys[modalDishKey]);
+                const hasModalPhotoFailed = Boolean(failedDishImageKeys[modalDishKey]);
+                if (activeModalDishPhotoUrl) {
+                  return (
+                    <div className="relative aspect-video w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-950">
+                      <img
+                        src={activeModalDishPhotoUrl}
+                        alt={activeModalRecipe.title}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          handleBrokenDishImage(activeModalRecipe, activeModalDishPhotoUrl)
+                        }
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-4 py-3 flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-100 font-medium truncate">
+                          {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isModalPhotoGenerating}
+                          onClick={() =>
+                            void requestDishImageForMeal(activeModalRecipe, {
+                              forceRegenerate: true,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-md bg-black/60 hover:bg-black/80 border border-white/20 text-[11px] font-semibold text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {isModalPhotoGenerating ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="w-3 h-3" />
+                          )}
+                          <span>{isModalPhotoGenerating ? 'Updating...' : 'Regenerate Photo'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-300 truncate">
-                      {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
-                    </p>
+                  );
+                }
+                return (
+                  <div className="relative aspect-video w-full rounded-xl overflow-hidden border border-slate-200 bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 px-5 py-6 text-white flex flex-col items-center justify-center gap-2.5 text-center">
+                    {hasModalPhotoFailed ? (
+                      <>
+                        <ChefHat className="w-8 h-8 text-amber-300" />
+                        <div className="text-sm font-bold text-white">{activeModalRecipe.title}</div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void requestDishImageForMeal(activeModalRecipe, {
+                              forceRegenerate: true,
+                            })
+                          }
+                          className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Generate Meal Photo</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <Loader2 className="w-7 h-7 text-amber-300 animate-spin" />
+                        <div className="text-sm font-bold text-white">
+                          Generating photo for {activeModalRecipe.title}...
+                        </div>
+                        <p className="text-xs text-slate-300">
+                          {activeModalRecipe.cuisineStyle} · {activeModalRecipe.primaryProtein}
+                        </p>
+                      </>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Macro + Cost Strip */}
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
@@ -7419,6 +7771,70 @@ export const AiMealTrackerProPage: React.FC<AiMealTrackerProPageProps> = ({
                 >
                   <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                   <span>Yes, Reset Food Preferences</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* =====================================================================
+          MODAL: TEMPORARY GEOGRAPHICAL LOCATION EXPLANATION (GENERATE PLAN)
+          ===================================================================== */}
+      {isLocationConsentModalOpen && (
+        <div
+          className="fixed inset-0 z-60 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="meal-planner-location-consent-title"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full overflow-hidden shadow-2xl">
+            <div className="bg-slate-950 text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-amber-400 shrink-0" />
+                <h3
+                  id="meal-planner-location-consent-title"
+                  className="text-base font-bold text-white leading-snug"
+                >
+                  Temporary Geographical Location Access
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleResolveLocationConsent('cancel')}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+                aria-label="Close location request"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 leading-relaxed">
+                Your geographical location is needed to{' '}
+                <strong>Find Local Supermarket Costs and Stock Availability only</strong>.
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This temporary access is only used to match your 14-day meal planner to nearby
+                supermarkets, local ingredient prices, and stocked produce. If you prefer not to
+                share your location, you can continue without it and enter a town, city, or postcode
+                manually.
+              </p>
+
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => handleResolveLocationConsent('skip')}
+                  className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Continue Without Location
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleResolveLocationConsent('allow')}
+                  className="px-4 py-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Navigation className="w-3.5 h-3.5 shrink-0" />
+                  <span>Allow Temporary Location &amp; Generate</span>
                 </button>
               </div>
             </div>

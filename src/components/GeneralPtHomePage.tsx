@@ -4762,7 +4762,7 @@ export const GeneralPtHomePage: React.FC<GeneralPtHomePageProps> = ({
                     </div>
                     <div>
                       <span className="text-slate-500 block">Direct Coach Contact</span>
-                      <strong className="text-slate-900 font-mono">07425 252 351</strong>
+                      <strong className="text-slate-900 font-mono">07338 875 237</strong>
                     </div>
                   </div>
 
@@ -4901,7 +4901,7 @@ export const GeneralPtHomePage: React.FC<GeneralPtHomePageProps> = ({
                             });
                           }
                         }}
-                        placeholder="e.g. 07425 252 351"
+                        placeholder="e.g. 07338 875 237"
                         className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
                       />
                     </div>
